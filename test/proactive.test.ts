@@ -46,7 +46,7 @@ test('one quiet-group message is judged at the deadline; the count threshold tri
   const second = controller(undefined, { idleSeconds: 10 });
   second.observe(1); second.observe(2); second.observe(3); await second.value.idle();
   assert.equal(second.model.requests.length, 1);
-  assert.deepEqual(JSON.parse(second.model.requests[0]![1]!.content!).pending, [1, 2, 3]);
+  assert.deepEqual(JSON.parse(second.model.requests[0]![2]!.content!).pending, [1, 2, 3]);
   await first.value.clear(); await second.value.clear();
 });
 
@@ -81,9 +81,9 @@ test('activation is group-local, expires without participation, and a new summon
   const groups = controller(undefined, { activeSeconds: 0.03, idleSeconds: 0.01 });
   groups.value.queued(message(1), 'mention'); groups.value.settled(message(1), true);
   groups.observe(2, 101); await groups.value.idle();
-  assert.equal(JSON.parse(groups.model.requests[0]![1]!.content!).mode, 'idle');
+  assert.equal(JSON.parse(groups.model.requests[0]![2]!.content!).mode, 'idle');
   await delay(35); groups.observe(3); await groups.value.idle();
-  assert.equal(JSON.parse(groups.model.requests[1]![1]!.content!).mode, 'idle');
+  assert.equal(JSON.parse(groups.model.requests[1]![2]!.content!).mode, 'idle');
   await groups.value.clear();
 });
 
@@ -118,8 +118,8 @@ test('an unmentioned follow-up is judged promptly, reuses normal delivery, and c
   const model = new FakeModel(async (messages, tools) => {
     if (messages[0]?.content?.includes('你负责判断QQ群聊天')) {
       judgments++; assert.equal(tools.length, 0);
-      assert.ok(messages[1]?.content?.includes('修好了吗'));
-      return { role: 'assistant', content: JSON.stringify({ replies: [{ seq: JSON.parse(messages[1]!.content!).pending[0], reason: '回应小狼的问题' }] }) };
+      assert.ok(JSON.stringify(messages.slice(1)).includes('修好了吗'));
+      return { role: 'assistant', content: JSON.stringify({ replies: [{ seq: JSON.parse(messages[2]!.content!).pending[0], reason: '回应小狼的问题' }] }) };
     }
     if (messages.some(message => message.content?.includes('你正在自主参与群聊'))) {
       assert.ok(!tools.some(tool => tool.function.name === 'sensitive_write'));
@@ -158,14 +158,14 @@ test('autonomous replies never renew activation, even when the selected message 
   {
     const start = Date.now();
     t.mock.timers.enable({ apis: ['Date'], now: start });
-    const instance = controller(new FakeModel(async messages => ({ role: 'assistant', content: JSON.stringify({ replies: [{seq: JSON.parse(messages[1]!.content!).pending[0], reason: '判断结果'}] }) })), { activeSeconds: 60, idleMessages: 1 });
+    const instance = controller(new FakeModel(async messages => ({ role: 'assistant', content: JSON.stringify({ replies: [{seq: JSON.parse(messages[2]!.content!).pending[0], reason: '判断结果'}] }) })), { activeSeconds: 60, idleMessages: 1 });
     instance.value.queued(message(1), 'mention'); instance.value.settled(message(1), true);
     t.mock.timers.setTime(start + 59000);
     instance.value.observe(message(2), value => { instance.value.queued(value, 'proactive'); instance.value.settled(value, true); });
     await instance.value.idle();
     t.mock.timers.setTime(start + 61000);
     instance.observe(3); await instance.value.idle();
-    assert.equal(JSON.parse(instance.model.requests.at(-1)![1]!.content!).mode, 'idle');
+    assert.equal(JSON.parse(instance.model.requests.at(-1)![2]!.content!).mode, 'idle');
     assert.ok(instance.logs.some(entry => entry.reason?.includes('不延长激活时间')));
     await instance.value.clear(); t.mock.timers.reset();
   }

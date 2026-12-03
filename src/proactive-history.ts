@@ -1,61 +1,46 @@
 import type { ChatRecord, Message } from './contracts.js';
 import { textTokens } from './context-budget.js';
 
-export const proactiveHistoryBudget = 1800;
+/** Upper bound for the chronological history block sent with each judgement. */
+export const proactiveHistoryBudget = 4000;
 export interface ProactiveReference { seq: number; speaker: 'human' | 'bot'; text: string; truncated?: true }
 
-/** Select explicit conversational anchors locally; candidates never pass through this reducer. */
-export function selectProactiveHistory(rows: ChatRecord[], batch: Message[], options: {
+/**
+ * Judgement history as an anchored, append-only window. Consecutive judgements in a group start from the same message
+ * and only append, so DeepSeek's prefix cache covers everything already sent; the start moves forward (to the newest
+ * `limit` messages) only once the window exceeds twice `limit` or the token budget. Quoted messages outside the window
+ * are returned separately for the changing part of the request. Candidates never appear here.
+ */
+export function anchoredProactiveHistory(rows: ChatRecord[], batch: Message[], anchor: number | undefined, options: {
   limit: number;
+  budget?: number;
   record?(seq: number): ChatRecord | undefined;
   imageContext(message: Message): string;
-  fits(items: ProactiveReference[]): boolean;
 }) {
-  const last = batch.at(-1)!, pending = new Set(batch.map(message => message.seq));
-  const pool = new Map<number, ChatRecord>(), quotes = new Set<number>(), inline = new Set<number>();
-  const add = (row: ChatRecord | undefined) => {
-    if (row && row.session === last.session && Number.isSafeInteger(row.seq) && row.seq > 0 && row.seq <= last.seq && !pending.has(row.seq)) pool.set(row.seq, row);
-  };
-  rows.forEach(add);
-  for (const message of batch) for (const part of message.segments) {
-    if (part.type !== 'reply' || part.unavailable || part.seq === undefined || !Number.isSafeInteger(part.seq) || part.seq <= 0 || part.seq > last.seq || pending.has(part.seq) || quotes.size >= 50) continue;
-    quotes.add(part.seq);
-    // The complete new message already contains this quote; do not send its text twice.
-    if (part.segments?.length) inline.add(part.seq);
-    if (!pool.has(part.seq)) add(options.record?.(part.seq));
-  }
-  const ordered = [...pool.values()].sort((a, b) => a.seq - b.seq), priorities = new Map<number, number>();
-  const prioritize = (row: ChatRecord | undefined, rank: number) => {
-    if (row) priorities.set(row.seq, Math.min(priorities.get(row.seq) ?? Infinity, rank));
-  };
-  for (let i = 0; i < ordered.length; i++) if (quotes.has(ordered[i]!.seq)) {
-    prioritize(ordered[i], 0); prioritize(ordered[i - 1], 3); prioritize(ordered[i + 1], 3);
-  }
-  const bot = ordered.findLastIndex(row => row.direction === 'out');
-  if (bot >= 0) { prioritize(ordered[bot], 1); prioritize(ordered[bot - 1], 3); prioritize(ordered[bot + 1], 3); }
-  ordered.filter(row => row.seq < batch[0]!.seq).slice(-3).forEach(row => prioritize(row, 2));
-  ordered.slice(-2).forEach(row => prioritize(row, 2));
-  const ranked = ordered.filter(row => !inline.has(row.seq)).sort((a, b) => (priorities.get(a.seq) ?? 4) - (priorities.get(b.seq) ?? 4) || b.seq - a.seq);
-  let selected: ProactiveReference[] = [];
-  const fits = (items: ProactiveReference[]) => textTokens(JSON.stringify(items)) <= proactiveHistoryBudget && options.fits(items);
-  for (const row of ranked) {
-    if (selected.length >= options.limit) break;
+  const last = batch.at(-1)!, pending = new Set(batch.map(message => message.seq)), budget = options.budget ?? proactiveHistoryBudget;
+  const valid = (row: ChatRecord | undefined): row is ChatRecord => !!row && row.session === last.session && Number.isSafeInteger(row.seq)
+    && row.seq > 0 && row.seq <= last.seq && !pending.has(row.seq);
+  // Rendering is deterministic per message so an unchanged prefix stays byte-identical between requests.
+  const item = (row: ChatRecord, limit: number): ProactiveReference => {
     const raw = row.text + (row.direction === 'in' ? options.imageContext(row.message) : '');
-    const rank = priorities.get(row.seq) ?? 4, rowBudget = rank === 0 ? 900 : rank <= 2 ? 500 : 300;
-    const item = (length: number): ProactiveReference => ({ seq: row.seq, speaker: row.direction === 'out' ? 'bot' : 'human',
-      text: raw.slice(0, length), ...(length < raw.length ? { truncated: true as const } : {}) });
-    const insert = (value: ProactiveReference) => [...selected, value].sort((a, b) => a.seq - b.seq);
-    const prefix = Math.min(raw.length, 4000);
-    if (prefix === raw.length && textTokens(JSON.stringify(item(raw.length))) <= rowBudget && fits(insert(item(raw.length)))) { selected = insert(item(raw.length)); continue; }
-    // Incidental long history is omitted; preserve a marked fragment for an important anchor.
-    if (rank >= 4) continue;
-    let low = 0, high = prefix;
-    while (low < high) {
-      const length = Math.ceil((low + high) / 2), value = item(length);
-      if (textTokens(JSON.stringify(value)) <= rowBudget && fits(insert(value))) low = length;
-      else high = length - 1;
-    }
-    if (low > 0) selected = insert(item(low));
+    return { seq: row.seq, speaker: row.direction === 'out' ? 'bot' : 'human', text: raw.slice(0, limit), ...(raw.length > limit ? { truncated: true as const } : {}) };
+  };
+  const ordered = [...new Map(rows.filter(valid).map(row => [row.seq, row])).values()].sort((a, b) => a.seq - b.seq);
+  const cost = (items: ProactiveReference[]) => textTokens(JSON.stringify(items));
+  let items = anchor === undefined || !ordered.length || ordered[0]!.seq > anchor ? undefined
+    : ordered.filter(row => row.seq >= anchor).map(row => item(row, 300));
+  if (!items || items.length > options.limit * 2 || cost(items) > budget) {
+    items = ordered.slice(-options.limit).map(row => item(row, 300));
+    while (items.length && cost(items) > budget) items.shift();
   }
-  return { items: selected, scanned: pool.size, inlined: inline.size, tokens: textTokens(JSON.stringify(selected)) };
+  const window = new Set(items.map(row => row.seq)), quoted: ProactiveReference[] = [];
+  let inlined = 0;
+  for (const message of batch) for (const part of message.segments) {
+    if (part.type !== 'reply' || part.unavailable || part.seq === undefined || window.has(part.seq) || quoted.length >= 5) continue;
+    // The complete new message already contains this quote; do not send its text twice.
+    if (part.segments?.length) { inlined++; continue; }
+    const row = ordered.find(candidate => candidate.seq === part.seq) ?? options.record?.(part.seq);
+    if (valid(row) && !quoted.some(entry => entry.seq === row.seq)) quoted.push(item(row, 500));
+  }
+  return { items, quoted, anchor: items[0]?.seq, scanned: ordered.length, inlined, tokens: cost(items) };
 }

@@ -5,7 +5,7 @@ import { normalize, render } from '../src/messages.js';
 import { textTokens } from '../src/context-budget.js';
 import { ProactiveTrigger } from '../src/proactive.js';
 import { proactiveDefaults } from '../src/trigger-config.js';
-import { proactiveHistoryBudget, selectProactiveHistory } from '../src/proactive-history.js';
+import { proactiveHistoryBudget, anchoredProactiveHistory } from '../src/proactive-history.js';
 import { event, FakeAdapter, FakeModel } from './fixtures.js';
 
 function message(seq: number, text = `消息${seq}`, group = 100): Message {
@@ -15,64 +15,67 @@ function record(seq: number, text: string, direction: 'in' | 'out' = 'in'): Chat
   const source = message(seq, text); return { seq, session: source.session, direction, message: source, text };
 }
 
-test('quoted originals outside the window, the last bot reply and neighboring dialogue survive a bounded history selection', () => {
-  const rows = Array.from({ length: 30 }, (_, i) => record(i + 11, `历史${i + 11}：` + '这是一段普通历史背景。'.repeat(80)));
-  rows[14] = record(25, '小狼：你说的是哪台设备？', 'out');
-  const quoted = record(2, '原文：我准备换一台旧设备。'), pending = message(41, '这台，帮我参考一下');
-  pending.segments.unshift({ type: 'reply', messageId: 'old', seq: 2 });
-  const result = selectProactiveHistory(rows, [pending], { limit: 30, record: seq => seq === 2 ? quoted : undefined,
-    imageContext: () => '', fits: () => true });
-  assert.ok(result.items.some(row => row.seq === 2 && row.text.includes('旧设备')));
-  assert.ok(result.items.some(row => row.seq === 25 && row.speaker === 'bot'));
-  assert.ok(result.items.some(row => row.seq === 40));
-  assert.ok(result.items.length < rows.length);
-  assert.ok(result.tokens <= proactiveHistoryBudget);
-  assert.deepEqual(result.items.map(row => row.seq), result.items.map(row => row.seq).sort((a, b) => a - b));
+test('the judgement history window keeps its start while appending, and moves forward only past twice the limit', () => {
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => record(i + 1, `历史${i + 1}`));
+  const options = { limit: 10, imageContext: () => '' };
+  const first = anchoredProactiveHistory(rows(40), [message(41)], undefined, options);
+  assert.deepEqual(first.items.map(row => row.seq), Array.from({ length: 10 }, (_, i) => i + 31)); assert.equal(first.anchor, 31);
+  const second = anchoredProactiveHistory(rows(50), [message(51)], first.anchor, options);
+  assert.equal(second.items.length, 20); assert.equal(second.anchor, 31);
+  // Appending keeps the serialized history a strict prefix extension, which is what the prompt cache needs.
+  assert.ok(JSON.stringify(second.items).startsWith(JSON.stringify(first.items).slice(0, -1)));
+  const third = anchoredProactiveHistory(rows(52), [message(53)], second.anchor, options);
+  assert.deepEqual(third.items.map(row => row.seq), Array.from({ length: 10 }, (_, i) => i + 43)); assert.equal(third.anchor, 43);
+  assert.equal(anchoredProactiveHistory(rows(52).slice(20), [message(53)], 5, options).anchor, 43, 'an anchor older than the fetched rows resets');
 });
 
-test('already embedded quotes are not repeated and references cannot import another session, future data or candidates', () => {
-  const pending = message(41);
-  pending.segments.unshift({ type: 'reply', messageId: 'old', seq: 2, segments: [{ type: 'text', text: '完整引用原文' }] },
-    { type: 'reply', messageId: 'foreign', seq: 3 }, { type: 'reply', messageId: 'future', seq: 90 });
+test('quotes outside the window come back separately; embedded quotes, other sessions, future data and candidates are excluded', () => {
+  const pending = message(41, '这台，帮我参考一下');
+  pending.segments.unshift({ type: 'reply', messageId: 'old', seq: 2 }, { type: 'reply', messageId: 'inline', seq: 4, segments: [{ type: 'text', text: '完整引用原文' }] },
+    { type: 'reply', messageId: 'foreign', seq: 3 }, { type: 'reply', messageId: 'future', seq: 90 }, { type: 'reply', messageId: 'recent', seq: 40 });
   const foreign = record(3, '另一个群的资料'); foreign.session = message(3, 'other', 101).session;
-  const before = structuredClone(pending);
-  const result = selectProactiveHistory([record(2, '完整引用原文'), foreign, record(90, '尚未出现的资料'), record(41, '本批原文')], [pending], {
-    limit: 30, imageContext: () => '', fits: () => true, record: seq => seq === 3 ? foreign : undefined,
-  });
-  assert.deepEqual(result.items, []); assert.equal(result.inlined, 1);
-  assert.deepEqual(pending, before);
+  const rows = [...Array.from({ length: 10 }, (_, i) => record(i + 31, `历史${i + 31}`)), record(90, '尚未出现的资料'), record(41, '本批原文')];
+  const result = anchoredProactiveHistory(rows, [pending], undefined, { limit: 10, imageContext: () => '',
+    record: seq => seq === 2 ? record(2, '原文：我准备换一台旧设备。') : seq === 3 ? foreign : undefined });
+  assert.deepEqual(result.quoted.map(row => row.seq), [2]); assert.match(result.quoted[0]!.text, /旧设备/);
+  assert.equal(result.inlined, 1);
+  assert.ok(result.items.every(row => row.seq <= 40), 'no future rows or candidates');
 });
 
-test('oversized reference anchors are explicitly marked as fragments and yield to the remaining request budget', () => {
-  const pending = message(3);
-  pending.segments.unshift({ type: 'reply', messageId: 'old', seq: 1 });
-  const rows = [record(1, '引用原文。'.repeat(3000)), record(2, '最近的一句话')];
-  const result = selectProactiveHistory(rows, [pending], { limit: 30, imageContext: () => '',
-    fits: items => textTokens(JSON.stringify(items)) <= 150 });
-  assert.ok(result.items.some(row => row.seq === 1 && row.truncated));
-  assert.ok(result.tokens <= 150);
-  const none = selectProactiveHistory(rows, [pending], { limit: 30, imageContext: () => '', fits: items => items.length === 0 });
-  assert.deepEqual(none.items, []);
-});
-
-test('the live judging path preserves complete candidates and reports history reduction without another model request', async () => {
+test('long messages are cut deterministically and the window shrinks to the token budget', () => {
   const rows = Array.from({ length: 30 }, (_, i) => record(i + 1, '普通旧话题。'.repeat(100)));
+  const result = anchoredProactiveHistory(rows, [message(31)], undefined, { limit: 30, budget: 1200, imageContext: () => '' });
+  assert.ok(result.items.length < 30 && result.items.length > 0); assert.ok(result.tokens <= 1200);
+  assert.ok(result.items.every(row => row.truncated && row.text.length === 300));
+  assert.equal(result.items.at(-1)!.seq, 30, 'the newest history is kept');
+});
+
+test('the live judging path keeps complete candidates, splits stable history from the changing batch, and reuses the prefix', async () => {
+  const rows = Array.from({ length: 30 }, (_, i) => record(i + 1, `普通旧话题${i + 1}`));
   const pending = message(31, '这条新消息必须逐字保留。'.repeat(220));
   const original = render(pending), logs: Log[] = [];
   const model = new FakeModel(async messages => {
-    const input = JSON.parse(messages[1]!.content!);
-    assert.deepEqual(input.candidates, [{ seq: 31, text: original }]);
-    assert.ok(textTokens(messages[1]!.content!) <= 6000);
-    assert.ok(textTokens(JSON.stringify(input.recent)) <= proactiveHistoryBudget);
-    assert.ok(input.recent.length < rows.length);
+    assert.equal(messages.length, 3);
+    const stable = JSON.parse(messages[1]!.content!), body = JSON.parse(messages[2]!.content!);
+    assert.ok(Array.isArray(stable.recent) && !('candidates' in stable));
+    assert.ok(!stable.recent.some((row: { seq: number }) => body.pending.includes(row.seq)));
+    if (body.pending.includes(31)) assert.deepEqual(body.candidates, [{ seq: 31, text: original }]);
+    assert.ok(textTokens(messages[2]!.content!) <= 6000);
     return { role: 'assistant', content: '{"replies":[]}' };
   });
+  let history = rows;
   const trigger = new ProactiveTrigger({ ...proactiveDefaults, enabled: true, idleMessages: 1 }, {
-    model, persona: '小狼', history: () => rows, imageContext: () => '', report: entry => logs.push(entry),
+    model, persona: '小狼', history: () => history, imageContext: () => '', report: entry => logs.push(entry),
   });
   try {
     trigger.observe(pending, () => assert.fail('silent selection must not dispatch'));
-    await trigger.idle(); assert.equal(model.requests.length, 1);
+    await trigger.idle();
+    history = [...rows, record(31, original), record(32, '新的一句')];
+    trigger.observe(message(33, '又一句'), () => assert.fail('silent selection must not dispatch'));
+    await trigger.idle();
+    assert.equal(model.requests.length, 2);
+    assert.equal(model.requests[1]![0]!.content, model.requests[0]![0]!.content);
+    assert.ok(model.requests[1]![1]!.content!.startsWith(model.requests[0]![1]!.content!.slice(0, -2)), 'history only appends between judgements');
     assert.ok(!logs.some(entry => entry.code === 'proactive_judge_failed'));
     assert.ok(logs.some(entry => entry.fields?.some(field => field.label === '历史参考预算' && field.value === proactiveHistoryBudget)));
   } finally { await trigger.clear(); }
@@ -89,7 +92,7 @@ test('judgement sees replies sent after a waiting candidate without treating lat
   });
   try {
     trigger.observe(candidate, () => {}); await trigger.idle();
-    const input = JSON.parse(model.requests[0]![1]!.content!);
+    const input = { ...JSON.parse(model.requests[0]![1]!.content!), ...JSON.parse(model.requests[0]![2]!.content!) };
     assert.deepEqual(input.alreadyReplied, [{ seq: 42, text: '开源精神不错。' }]);
     assert.deepEqual(input.candidates.map((row: { seq: number }) => row.seq), [41]);
     assert.deepEqual(input.pending, [41]);

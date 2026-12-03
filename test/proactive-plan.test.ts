@@ -36,9 +36,9 @@ test('a batch selects non-last and multiple targets, generates once and sends to
   const model = new FakeModel(async messages => {
     if (messages[0]?.content?.startsWith('你负责判断QQ群聊天')) {
       judgments++;
-      const input = JSON.parse(messages[1]!.content!);
-      const body = messages[1]!.content!;
-      assert.ok(body.indexOf('"recent"') < body.indexOf('"candidates"'));
+      const input = { ...JSON.parse(messages[1]!.content!), ...JSON.parse(messages[2]!.content!) };
+      const body = messages[2]!.content!;
+      assert.ok(messages[1]!.content!.includes('"recent"') && !messages[1]!.content!.includes('"candidates"'), 'history comes first, in its own message');
       assert.ok(body.indexOf('"candidates"') < body.indexOf('"now"'));
       assert.deepEqual(input.pending, [1, 2, 3]); assert.equal(input.candidates.length, 3);
       assert.ok(input.candidates[0].text.includes('第一件事'));
@@ -92,7 +92,7 @@ test('active arrivals are judged separately and direct replies do not consume au
     trigger.observe(message(2), () => {}); trigger.observe(message(3), () => {}); trigger.observe(message(4), () => {});
     await trigger.idle();
     assert.equal(model.requests.length, 3);
-    assert.ok(model.requests.every(request => { const input = JSON.parse(request[1]!.content!); return input.mode === 'active' && input.candidates.length === 1; }));
+    assert.ok(model.requests.every(request => { const input = JSON.parse(request[2]!.content!); return input.mode === 'active' && input.candidates.length === 1; }));
   } finally { await trigger.clear(); }
 });
 

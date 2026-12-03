@@ -127,6 +127,13 @@ test('ordinary replies include the full supplement locally and never invoke the 
     adapter.receive!(event('小狼你好'));await app.ctx.chat.idle();
     assert.equal(adapter.sent.length,1);assert.equal(learner.requests.length,0);
     assert.ok(JSON.stringify(model.requests[0]).includes('措辞参考完整带入'));
+    // Cache-friendly order: the supplement is a stable message right after the system prompt, not in the last message.
+    const [system,stable]=model.requests[0]!,last=model.requests[0]!.at(-1)!;
+    assert.equal(system!.role,'system');assert.ok(!system!.content!.includes('措辞参考完整带入'));
+    assert.equal(stable!.role,'user');assert.match(stable!.content!,/^学习补充[^\n]*\n措辞参考完整带入/);
+    assert.ok(!last.content!.includes('措辞参考完整带入'));
+    adapter.receive!(event('小狼再见',2));await app.ctx.chat.idle();
+    assert.deepEqual(model.requests[1]!.slice(0,2),model.requests[0]!.slice(0,2),'the shared prefix is byte-identical across turns');
   } finally { await app.stop(); }
 });
 
