@@ -52,6 +52,26 @@ test('oversized summaries never advance the cursor or discard original history',
   } finally { await app.stop(); }
 });
 
+test('when summaries cannot catch up, an overfull turn keeps the newest history that fits instead of failing', async () => {
+  const cfg=config();cfg.chatEnabled=false;cfg.memory={...memoryDefaults,enabled:true};
+  const background=new FakeModel(async m=>({role:'assistant',content:(m[0]!.content!.startsWith('将旧摘要')||m[0]!.content!.startsWith('压缩这份'))?'长'.repeat(3201):'{"memories":[]}'}));
+  const app=await createApp(cfg,{adapter:new FakeAdapter(),model:new FakeModel(),memoryModel:background});
+  const logs:string[]=[];app.ctx.on('xiaolang/log',(entry:{code:string})=>{logs.push(entry.code);});
+  try {
+    for(let i=1;i<=201;i++)app.ctx.intake.receive(event('聊天'+i,i));
+    const message=app.ctx.store.records({limit:1})[0]!.message,turn={id:randomUUID(),message,reason:'test'};
+    const memory=app.ctx.memory as ChatMemory,prepared=(await memory.prepare(turn,new AbortController().signal))!;
+    const size=contextSize(prepared.history,cfg.limits),budget=Math.floor(size/2)+1000;
+    const result=await memory.compact(turn,prepared,{used:size+1000,budget,overhead:1000},new AbortController().signal);
+    assert.ok(result.history.length>0&&result.history.length<prepared.history.length);
+    assert.deepEqual(result.historySeqs,prepared.historySeqs!.slice(-result.history.length),'only the oldest messages are dropped');
+    assert.ok(contextSize(result.history,cfg.limits)+1000<=budget);
+    assert.ok(logs.includes('memory_context_trimmed'));
+    assert.equal(memory.summary(message.session).summary,null,'the summary cursor does not move');
+    assert.equal(app.ctx.store.records({limit:500}).length,201,'stored history is untouched');
+  } finally { await app.stop(); }
+});
+
 test('an overfull turn resumes at the first committed prefix while later compaction batches remain pending', async () => {
   const cfg=config();cfg.chatEnabled=false;delete cfg.limits.contextTokens;cfg.limits.contextChars=9000;
   cfg.memory={...memoryDefaults,enabled:true,recentMessages:5};

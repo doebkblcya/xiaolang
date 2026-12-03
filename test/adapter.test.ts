@@ -212,6 +212,23 @@ test('QQ private native stream uses one sequence and reuses the first bubble ID'
   await assert.rejects(qq.streamReply({ ...input, group: 'group' }, 'text', 0, false, undefined, new AbortController().signal), { code: 'qq_stream_private_only' });
 });
 
+test('QQ stream treats remain_msg_len 0 as unreported but still enforces a positive remaining budget', async t => {
+  const client = new MockQQ(), qq = adapter(client); await qq.start(() => {}); t.after(() => qq.stop());
+  const input = message(qq), signal = new AbortController().signal;
+  let remaining = 0;
+  client.messageApi.sendC2CStreamMessage = async (_credentials: unknown, target: string, body: Record<string, unknown>) => {
+    client.sent.push({ scope: 'stream', target, body });
+    return { id: 'bubble', timestamp: Date.now(), remain_msg_len: remaining };
+  };
+  // Production: a one-character first chunk came back with remain_msg_len 0, and the final text was then blocked locally.
+  await qq.streamReply(input, '在', 0, false, undefined, signal);
+  await qq.streamReply(input, '在呢，干嘛。', 1, true, 'bubble', signal);
+  assert.equal(client.sent.length, 2);
+  remaining = 3;
+  await qq.streamReply(input, '一', 0, false, undefined, signal);
+  await assert.rejects(qq.streamReply(input, '一二三四五六', 1, true, 'bubble', signal), { code: 'qq_stream_length_limit' });
+});
+
 test('scheduled QQ push uses the active message body, validates its real target and distinguishes rejection from uncertainty', async t => {
   const client = new MockQQ(), transport = adapter(client), signal = new AbortController().signal;
   t.after(() => transport.stop()); await transport.start(() => {});

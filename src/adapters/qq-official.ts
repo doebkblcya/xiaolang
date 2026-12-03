@@ -200,7 +200,10 @@ export class QQOfficialAdapter implements Adapter {
         msg_id: message.id, msg_seq: 1, index, ...(streamId ? { stream_msg_id: streamId } : {}),
       }), signal);
       const receipt = this.receipt(response);
-      if (receipt.remaining !== undefined) this.streamRemaining.set(receipt.id, { remaining: receipt.remaining, length: Array.from(text).length });
+      // QQ documents remain_msg_len as remaining characters, but in production it returns 0 right after a one-character
+      // first chunk and still accepts the rest. Treat 0 as "not reported" so only a positive budget is enforced locally.
+      if (receipt.remaining) this.streamRemaining.set(receipt.id, { remaining: receipt.remaining, length: Array.from(text).length });
+      else this.streamRemaining.delete(receipt.id);
       if (done) this.streamRemaining.delete(receipt.id);
       if (this.streamRemaining.size > 500) this.streamRemaining.delete(this.streamRemaining.keys().next().value!);
       return receipt;
