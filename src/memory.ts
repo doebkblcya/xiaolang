@@ -388,6 +388,25 @@ export class ChatMemory implements Memory {
       { label: '省略较早原文', value: low }, { label: '保留原文', value: prepared.history.length - low }, { label: '摘要错误', value: this.summaryError ?? '无' }] });
     return slice(low);
   }
+  /**
+   * A long-unsummarized backlog is not worth catching up on message by message: move the summary cursor past all but the
+   * newest `compactionPolicy.messages` records, keeping the previous summary text plus a note about the gap. Skipped
+   * messages stay stored, searchable and available to memory extraction; only the rolling summary leaves them out.
+   */
+  private skipBacklog(turn: Turn, prepared: PreparedMemory): PreparedMemory {
+    const session = turn.message.session, rows = this.contextRecords(turn.message, prepared.summaryThrough ?? 0);
+    if (rows.length < compactionPolicy.backlog) return prepared;
+    const cut = compactionBoundaries(rows).filter(index => index <= rows.length - compactionPolicy.messages).at(-1);
+    if (!cut) return prepared;
+    const from = rows[0]!.seq, through = rows[cut - 1]!.seq, previous = this.repository.summary(session)?.body.trim() ?? '';
+    const note = `（第 ${from}–${through} 条之间的 ${cut} 条较早聊天积压过多，未纳入摘要；需要时可查聊天记录。）`;
+    const maximumChars = Math.max(800, Math.min(3200, this.settings.contextChars));
+    const body = !previous ? note : previous.length + note.length + 1 <= maximumChars ? `${previous}\n${note}` : previous;
+    this.repository.setSummary(session, through, body);
+    log(this.ctx, 'memory_summary_backlog_skipped', turn.id, 'memory', { label: '摘要积压过多，跳过较早聊天', fields: [
+      { label: '跳过条数', value: cut }, { label: '范围', value: `${from}–${through}` }, { label: '待压缩', value: rows.length - cut }] });
+    return this.rebase(turn, prepared);
+  }
   private summaryProgress(session: string) { for (const wake of this.summaryWaiters.get(session) ?? []) wake(); }
   private async waitForSummaryProgress(session: string, job: Promise<void>, signal: AbortSignal): Promise<void> {
     let wake!: () => void;
@@ -419,6 +438,8 @@ export class ChatMemory implements Memory {
       if (used <= context.budget) return remember(prepared);
       return waitForCapacity(active);
     }
+    const skipped = this.skipBacklog(turn, prepared);
+    if (skipped !== prepared) { prepared = skipped; used = this.contextCost(original, prepared, context.used); }
     const tokenTrigger = used >= context.budget * compactionPolicy.trigger;
     const messageTrigger = prepared.history.length >= compactionPolicy.messages;
     if (!tokenTrigger && !messageTrigger) return remember(prepared);

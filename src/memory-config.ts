@@ -1,7 +1,11 @@
 import type { Fields, ThinkingLevel } from './contracts.js';
 
 export const summaryLimits = { maxOutputTokens: 8192, timeoutMs: 60000 } as const;
-export const compactionPolicy = { messages: 200, trigger: 0.75, target: 0.4 } as const;
+/**
+ * `backlog`: once this many messages are unsummarized (e.g. after downtime or repeated summary failures), older ones are
+ * skipped instead of being summarized batch by batch; only the newest `messages` stay in line for normal compaction.
+ */
+export const compactionPolicy = { messages: 200, trigger: 0.75, target: 0.4, backlog: 400 } as const;
 
 export interface MemoryConfig {
   enabled: boolean;
