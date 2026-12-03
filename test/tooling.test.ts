@@ -12,6 +12,7 @@ import { mcpToolName } from '../src/mcp.js';
 import { calculate } from '../src/basic-tools.js';
 import { ConfigurationStore } from '../src/configuration.js';
 import { config, event, FakeAdapter, FakeModel } from './fixtures.js';
+import { parseWebAnswer } from '../src/web-tools.js';
 const signal = () => new AbortController().signal;
 const call = (name: string, args = {}) => ({ id: 'test', type: 'function' as const, function: { name, arguments: JSON.stringify(args) } });
 
@@ -48,22 +49,50 @@ test('administrator IDs persist and MCP credentials remain masked when saving co
   } finally { await app.stop(); await rm(root, { recursive: true, force: true }); }
 });
 
-test('search then webpage reading continue in the chat tool loop with sources and paged content', async () => {
-  const requested: string[] = []; let step = 0;
+test('web search and link reading run as DeepSeek server-tool sub-calls and return cited answers', async () => {
+  const bodies: Record<string, unknown>[] = []; let step = 0;
   const options = config(), adapter = new FakeAdapter();
   const app = await createApp(options, { apiKey: 'test-key', adapter,
     webFetch: async (url, init) => {
-      assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer test-key'); requested.push(String(url));
-      const body = JSON.parse(String(init?.body));
-      if (String(url).endsWith('/search')) { assert.equal(body.query, '测试'); return Response.json({ results: [{ title: '来源标题', url: 'https://example.com/article', summary: '摘要' }] }); }
-      assert.equal(body.url, 'https://example.com/article'); return Response.json({ title: '来源标题', content: '正文'.repeat(5000) });
+      assert.equal(String(url), 'https://api.deepseek.com/chat/completions');
+      assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer test-key');
+      const body = JSON.parse(String(init?.body)); bodies.push(body);
+      const usage = { prompt_tokens: 3000, completion_tokens: 120, total_tokens: 3120, prompt_cache_hit_tokens: 0, server_tool_use: { tool_search: 1, tool_fetch: 0 } };
+      if ((body.tools as { type: string }[])[0]!.type === 'deepseek_web_search') return Response.json({ id: 'r1', usage, choices: [{ finish_reason: 'stop', message: {
+        role: 'assistant', content: '答案：测试资料在示例站。', annotations: [{ type: 'url_citation', url_citation: { url: 'https://example.com/article', title: '来源标题', start_index: 0, end_index: 3 } }],
+        server_tool_calls: [{ index: 0, calls: [{ index: 0, id: 'c1', type: 'deepseek_web_search', kind: 'search', status: 'completed',
+          sources: [{ url: 'https://example.com/article', title: '来源标题', snippet: '摘要' }, { url: 'https://example.org/other', title: '另一来源', snippet: '更多' }] }] }] } }] });
+      return Response.json({ id: 'r2', usage, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '页面讲的是测试。',
+        server_tool_calls: [{ index: 0, calls: [{ index: 0, id: 'c2', type: 'deepseek_read_url', kind: 'read_link', status: 'completed', action: { type: 'read_link', url: 'https://example.com/article' },
+          page: { url: 'https://example.com/article', title: '来源标题' }, signature: 'sig' }] }] } }] });
     }, model: new FakeModel(async messages => {
-      if (++step === 1) return { role: 'assistant', content: null, tool_calls: [call('web_search', { query: '测试' })] };
-      if (step === 2) { assert.match(messages.at(-1)!.content!, /example.com/); return { role: 'assistant', content: null, tool_calls: [{ ...call('web_fetch', { url: 'https://example.com/article' }), id: 'fetch' }] }; }
-      assert.match(messages.at(-1)!.content!, /nextOffset/); return { role: 'assistant', content: '已阅读，来源：https://example.com/article' };
+      if (++step === 1) return { role: 'assistant', content: null, tool_calls: [call('web_search', { question: '测试资料在哪', deep: true })] };
+      if (step === 2) {
+        const { ok, result } = JSON.parse(messages.at(-1)!.content!); assert.equal(ok, true);
+        assert.equal(result.answer, '答案：测试资料在示例站。');
+        assert.deepEqual(result.sources.map((source: { url: string }) => source.url), ['https://example.com/article', 'https://example.org/other'], 'cited sources come first, without duplicates');
+        return { role: 'assistant', content: null, tool_calls: [{ ...call('web_fetch', { url: 'https://example.com/article', question: '讲了什么' }), id: 'fetch' }] };
+      }
+      assert.match(messages.at(-1)!.content!, /页面讲的是测试/); return { role: 'assistant', content: '已阅读，来源：https://example.com/article' };
     }) });
-  try { app.ctx.intake.receive(event('小狼搜索资料')); await app.ctx.chat.idle(); assert.equal(requested.length, 2); assert.match(adapter.sent[0]!.text, /已阅读/); }
-  finally { await app.stop(); }
+  try {
+    app.ctx.intake.receive(event('小狼搜索资料')); await app.ctx.chat.idle();
+    assert.match(adapter.sent[0]!.text, /已阅读/);
+    assert.equal(bodies.length, 2);
+    assert.deepEqual(bodies[0]!.tools, [{ type: 'deepseek_web_search' }]); assert.deepEqual(bodies[0]!.thinking, { type: 'enabled' });
+    assert.deepEqual(bodies[1]!.tools, [{ type: 'deepseek_read_url' }]); assert.deepEqual(bodies[1]!.thinking, { type: 'disabled' });
+    assert.match(String((bodies[1]!.messages as { content: string }[]).at(-1)!.content), /^https:\/\/example\.com\/article\n/, 'the link is in the last user message');
+    const usage = JSON.stringify(app.ctx.usage.view({ range: 'all' }));
+    assert.match(usage, /web_search/); assert.match(usage, /web_fetch/);
+  } finally { await app.stop(); }
+});
+
+test('server-tool failures map to clear errors instead of empty answers', () => {
+  assert.throws(() => parseWebAnswer({ error: { message: 'boom' }, usage: {} }), { code: 'web_request_failed' });
+  assert.throws(() => parseWebAnswer({ choices: [{ finish_reason: 'content_filter', message: { role: 'assistant', content: '' } }] }), { code: 'web_content_filtered' });
+  assert.throws(() => parseWebAnswer({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '', server_tool_calls: [{ calls: [{ kind: 'read_link', status: 'failed', action: { url: 'https://x.test' }, error: { code: 'url_not_accessible' } }] }] } }] }), { code: 'web_url_not_accessible' });
+  const cut = parseWebAnswer({ choices: [{ finish_reason: 'length', message: { role: 'assistant', content: '很长' } }] });
+  assert.match(cut.answer, /被截断/);
 });
 
 test('MCP stdio tools are discovered, locally allowlisted and removed with the connection', async () => {
