@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -187,6 +189,38 @@ test('panel sessions expire and repeated invalid Keys are rate limited without t
   clock += 900001;
   assert.equal((await request('/api/auth/session', { key })).status, 200);
   access.close();
+});
+
+test('behind a trusted local proxy the Key lockout is per real client, and only X-Real-IP from private peers counts', async () => {
+  const module = await import(pathToFileURL(resolve('examples/plugins/panel/security.mjs')).href);
+  const key = 'd'.repeat(64), hash = createHash('sha256').update(key).digest('hex');
+  const access = module.createAccess({ keyHash: hash, sessionHours: 1 }, () => 1000, { trustProxy: true });
+  async function login(value: string, realIp: string | undefined, peer = '172.18.0.1') {
+    let status = 0;
+    await access.handle({ method: 'POST', headers: { host: 'panel', origin: 'https://panel', 'content-type': 'application/json', ...(realIp ? { 'x-real-ip': realIp } : {}) },
+      socket: { encrypted: true, remoteAddress: peer }, resume() {} }, new URL('/api/auth/session', 'https://panel'), (code: number) => { status = code; }, async () => ({ key: value }));
+    return status;
+  }
+  for (let n = 0; n < 10; n++) assert.equal(await login('bad', '203.0.113.9'), 401);
+  assert.equal(await login(key, '203.0.113.9'), 429, 'the attacker is locked out');
+  assert.equal(await login(key, '198.51.100.7'), 200, 'the owner behind the same proxy is not');
+  // A public peer cannot spoof X-Real-IP to dodge its own lockout.
+  for (let n = 0; n < 10; n++) await login('bad', `203.0.113.${n + 20}`, '203.0.113.200');
+  assert.equal(await login(key, '198.51.100.8', '203.0.113.200'), 429);
+  assert.equal(module.clientAddress({ headers: { 'x-real-ip': 'not-an-ip' }, socket: { remoteAddress: '127.0.0.1' } }, true), '127.0.0.1');
+  assert.equal(module.clientAddress({ headers: { 'x-real-ip': '198.51.100.7' }, socket: { remoteAddress: '127.0.0.1' } }, false), '127.0.0.1');
+  access.close();
+});
+
+test('unreadable panel certificates keep the filesystem error as the cause', async t => {
+  const module = await import(pathToFileURL(resolve('examples/plugins/panel/security.mjs')).href);
+  const root = await mkdtemp(join(tmpdir(), 'xiaolang-tls-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, '1789571300'));
+  await assert.rejects(module.readTls({ directory: root, domain: 'nas.example.com' }), (error: Error) =>
+    error.message === 'invalid_panel_tls' && (error.cause as NodeJS.ErrnoException)?.code === 'ENOENT');
+  await assert.rejects(module.readTls({ certFile: join(root, 'missing.pem'), keyFile: join(root, 'missing.key') }), (error: Error) =>
+    (error.cause as NodeJS.ErrnoException)?.code === 'ENOENT');
 });
 
 test('separate LAN HTTP access keeps Key checks and write tokens, isolates cookies and rejects public peers', async () => {

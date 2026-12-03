@@ -26,6 +26,7 @@ export async function readTls(config) {
       // not individual files, so atomic replacement and renewal remain visible.
       const directories = (await readdir(config.directory, { withFileTypes: true }))
         .filter(item => item.isDirectory() && /^[0-9]{1,16}$/.test(item.name)).sort((a, b) => Number(b.name) - Number(a.name)).slice(0, 32);
+      let lastError;
       for (const item of directories) {
         const directory = join(config.directory, item.name);
         try {
@@ -33,9 +34,9 @@ export async function readTls(config) {
           const result = await readTls({ certFile, keyFile, chainFile: join(directory, 'fullchain.crt') });
           if (!new X509Certificate(result.options.cert).checkHost(config.domain)) continue;
           return result;
-        } catch { /* A half-written renewal must not replace the valid certificate. */ }
+        } catch (error) { lastError = error?.cause ?? error; /* A half-written renewal must not replace the valid certificate. */ }
       }
-      throw new Error();
+      throw lastError ?? new Error('no_certificate_directory');
     }
     if (!isAbsolute(config.certFile) || !isAbsolute(config.keyFile)) throw new Error();
     let [cert, key] = await Promise.all([readFile(config.certFile), readFile(config.keyFile)]);
@@ -49,7 +50,7 @@ export async function readTls(config) {
     const options = { cert, key, minVersion: 'TLSv1.2' };
     createSecureContext(options);
     return { options, digest: sha256(Buffer.concat([cert, key])) };
-  } catch { throw new Error('invalid_panel_tls'); }
+  } catch (error) { throw new Error('invalid_panel_tls', { cause: error }); }
 }
 
 export function isPrivateAddress(address) {
@@ -60,6 +61,17 @@ export function isPrivateAddress(address) {
     return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
   }
   return isIP(ip) === 6 && (ip === '::1' || /^f[cd]/.test(ip) || /^fe[89ab]/.test(ip));
+}
+
+/**
+ * Behind a local reverse proxy every socket comes from the proxy, so per-IP lockout would lock everyone out together.
+ * Only when explicitly enabled, and only for connections from a private/loopback address, trust X-Real-IP.
+ */
+export function clientAddress(request, trustProxy) {
+  const socket = request.socket?.remoteAddress ?? 'unknown';
+  if (!trustProxy || !isPrivateAddress(socket)) return socket;
+  const forwarded = request.headers?.['x-real-ip'];
+  return typeof forwarded === 'string' && isIP(forwarded.trim()) ? forwarded.trim() : socket;
 }
 
 export function createAccess(auth, now = Date.now, options = {}) {
@@ -86,7 +98,7 @@ export function createAccess(auth, now = Date.now, options = {}) {
         if (request.method !== 'POST') { request.resume?.(); send(405, { error: 'method_not_allowed' }); return true; }
         if (request.headers.origin !== origin) { request.resume?.(); send(403, { error: 'same_origin_required' }); return true; }
         if (request.headers['content-type'] !== 'application/json') { request.resume?.(); send(415, { error: 'json_required' }); return true; }
-        const ip = request.socket.remoteAddress ?? 'unknown';
+        const ip = clientAddress(request, options.trustProxy === true);
         const failure = failures.get(ip);
         if (failure?.count >= 10) { request.resume?.(); send(429, { error: 'auth_rate_limited' }, undefined, { 'Retry-After': String(Math.ceil((failure.until - time) / 1000)) }); return true; }
         const input = await readJson(request, 1024);

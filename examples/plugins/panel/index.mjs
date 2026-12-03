@@ -38,7 +38,7 @@ export function createHandler(runtime, configuration, options = {}) {
   const allowedHosts = options.allowedHosts ?? [];
   if (!Array.isArray(allowedHosts) || allowedHosts.some(host => typeof host !== 'string' || !/^[a-zA-Z0-9.-]+(?::[0-9]{1,5})?$/.test(host))) throw new Error('invalid_panel_config');
   const writeToken = randomBytes(24).toString('hex');
-  const access = createAccess(options.auth, Date.now, { privateHttp: options.privateHttp === true });
+  const access = createAccess(options.auth, Date.now, { privateHttp: options.privateHttp === true, trustProxy: options.trustProxy === true });
   const handler = async (request, response) => {
     const send = (status, value, type = 'application/json; charset=utf-8', extra = {}) => {
       response.writeHead(status, { ...headers, 'Content-Type': type, ...extra });
@@ -264,7 +264,7 @@ export async function apply(ctx, config = {}) {
   if (config.auth && !config.tls) throw new Error('panel_auth_requires_https');
   const auth = await readAuth(config.auth);
   let tls = config.tls ? await readTls(config.tls) : undefined;
-  const handler = createHandler(ctx.xiaolangRuntime, ctx.get('configuration'), { allowedHosts: config.allowedHosts, auth, panels: ctx.xiaolangHost?.panels, logs: ctx.get('processLogs'), history: ctx.get('historyReader'), adapter: ctx.get('adapter'), model: ctx.get('model'), usage: ctx.get('usage'), intake: ctx.get('intake'),
+  const handler = createHandler(ctx.xiaolangRuntime, ctx.get('configuration'), { allowedHosts: config.allowedHosts, auth, trustProxy: config.trustProxy === true, panels: ctx.xiaolangHost?.panels, logs: ctx.get('processLogs'), history: ctx.get('historyReader'), adapter: ctx.get('adapter'), model: ctx.get('model'), usage: ctx.get('usage'), intake: ctx.get('intake'),
     persona: ctx.get('persona'), memory: ctx.get('memory'), tools: ctx.get('tools'), reminders: ctx.get('reminders') });
   const server = tls ? createHttpsServer({ maxHeaderSize: 8192, ...tls.options }, handler) : createServer({ maxHeaderSize: 8192 }, handler);
   const listeners = [{ server, handler, port, host }];
