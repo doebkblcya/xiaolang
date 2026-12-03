@@ -513,8 +513,10 @@ export class ChatMemory implements Memory {
           log(this.ctx, 'memory_summary_shortening', turn.id, 'memory', { label: '压缩超长摘要', fields: [{ label: '原字符数', value: result.content.trim().length }, { label: '字符上限', value: maximumChars }] });
           // Repair only the draft (at most twice, the second time with a tighter target); never resend the full
           // conversation or advance an unsaved prefix.
+          let shortest = result.content.trim();
           for (const target of [0.55, 0.4]) {
             const draft = result.content!.trim();
+            if (draft.length < shortest.length) shortest = draft;
             if (draft.length <= maximumChars) break;
             result = await withUsage(this.ctx.get('usage'), 'memory_summary', { turn: turn.id, compaction: id, scope: turn.message.group ? 'group' : 'private' },
               () => abortable(this.background.complete([
@@ -524,7 +526,12 @@ export class ChatMemory implements Memory {
             check(signal);
             if (!result.content?.trim()) throw new Failure('memory_summary_empty');
           }
-          if (result.content.trim().length > maximumChars) throw new Failure('memory_summary_too_long');
+          if (result.content.trim().length < shortest.length) shortest = result.content.trim();
+          // In production the model often stops ~10% over the limit and shortening barely helps. A slightly long summary
+          // costs little context, while rejecting it leaves the summary stuck for good; only a clear overrun fails.
+          if (shortest.length > Math.floor(maximumChars * 1.25)) throw new Failure('memory_summary_too_long');
+          if (shortest.length > maximumChars) log(this.ctx, 'memory_summary_over_target', turn.id, 'memory', { label: '摘要略超上限，已采用', fields: [{ label: '字符数', value: shortest.length }, { label: '字符上限', value: maximumChars }] });
+          result = { ...result, content: shortest };
         }
         if (revision !== this.repository.meta('revision') || (this.repository.summary(session)?.through ?? 0) !== (old?.through ?? 0)) throw new Failure('cancelled');
         this.repository.transaction(() => {
