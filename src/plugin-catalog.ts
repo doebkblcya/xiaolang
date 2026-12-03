@@ -13,6 +13,8 @@ export const externalTitles: Record<string, string> = {
   'xiaolang-mcp': 'MCP 接入', 'xiaolang-skills': 'Skills 接入', 'xiaolang-reminders': '定时提醒',
   'xiaolang-clock': '查询时间工具', 'xiaolang-basic-tools': '基础计算工具', panel: '管理面板',
 };
+/** Plugins the chat pipeline cannot run without. Every other plugin degrades on failure instead of stopping the host. */
+export const corePluginIds = ['xiaolang-adapter', 'xiaolang-deepseek', 'xiaolang-trigger', 'xiaolang-memory', 'xiaolang-persona'];
 export const officialIds = Object.keys(externalTitles).filter(id => !['panel', 'console-logger'].includes(id));
 export const officialModule = (id: string) => `./${id}/index.mjs`;
 export function pluginEntries(config: Config): PluginEntry[] {

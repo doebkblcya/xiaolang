@@ -77,19 +77,40 @@ test('a missing dependency waits without stopping the host and exposes missing s
   assert.ok(logs.some(entry => entry.plugin === 'missing' && entry.dependencies?.join(',') === 'doesNotExist'));
 });
 
-test('failed activation cleans partial registrations instead of running a half-loaded app', async t => {
+const brokenPlugin = `
+  export function apply(ctx) {
+    ctx.effect(() => () => ctx.emit('xiaolang/log', {code:'broken_cleaned'}));
+    ctx.on('xiaolang/observed', () => {});
+    const error = new Error('cannot read certificate'); error.code = 'EACCES';
+    throw error;
+  }
+`;
+
+test('a failing optional plugin degrades with its cause logged while chat keeps running', async t => {
   const directory = await workspace(t);
-  await writeFile(join(directory, 'broken.mjs'), `
-    export function apply(ctx) {
-      ctx.effect(() => () => ctx.emit('xiaolang/log', {code:'broken_cleaned'}));
-      ctx.on('xiaolang/observed', () => {});
-      throw new Error('broken plugin');
-    }
-  `);
+  await writeFile(join(directory, 'broken.mjs'), brokenPlugin);
   const settings = config();
   settings.plugins = { directory, entries: [{ id: 'broken', module: './broken.mjs' }] };
   const logs: Log[] = [];
+  const app = await createApp(settings, { ...mocks(), report: entry => logs.push(entry) });
+  t.after(() => app.stop());
+  assert.equal(app.ctx.xiaolangRuntime.status().state, 'ready');
+  assert.equal(app.plugins.find(plugin => plugin.id === 'broken')?.state, 'failed');
+  assert.equal(app.ctx.xiaolangRuntime.status().plugins.find(plugin => plugin.id === 'broken')?.state, 'failed');
+  const degraded = logs.find(entry => entry.code === 'plugin_degraded' && entry.plugin === 'broken');
+  assert.match(String(degraded?.fields?.find(field => field.label === '异常')?.value), /EACCES: cannot read certificate/);
+  assert.ok(logs.some(entry => entry.code === 'broken_cleaned'), 'partial registrations of the failed plugin are cleaned');
+});
+
+test('a failing core plugin still stops startup and reports its cause', async t => {
+  const directory = await workspace(t);
+  await writeFile(join(directory, 'broken.mjs'), brokenPlugin);
+  const settings = config();
+  settings.plugins = { directory, entries: [{ id: 'xiaolang-trigger', module: './broken.mjs' }] };
+  const logs: Log[] = [];
   await assert.rejects(createApp(settings, { ...mocks(), report: entry => logs.push(entry) }), { code: 'plugin_activation_failed' });
+  const failed = logs.find(entry => entry.code === 'plugin_activation_failed' && entry.plugin === 'xiaolang-trigger');
+  assert.match(String(failed?.fields?.find(field => field.label === '异常')?.value), /EACCES/);
   assert.ok(logs.some(entry => entry.code === 'broken_cleaned'));
 });
 

@@ -13,7 +13,7 @@ const labels: Record<string, string> = {
   send_started: '发送回复', send_confirmed: 'QQ 已确认发送', send_failed: '发送失败', send_unknown: '发送结果未知',
   turn_completed: '本轮完成', turn_failed: '本轮失败',
   feedback_started: '发送故障提示', feedback_sent: '故障提示已发送', feedback_failed: '故障提示发送失败', feedback_unknown: '故障提示结果未知', feedback_skipped: '未追加故障提示',
-  panel_listening: '面板已启动', panel_server_error: '面板服务异常',
+  panel_listening: '面板已启动', plugin_degraded: '插件启动失败，已降级运行', plugin_activation_failed: '核心插件启动失败', panel_server_error: '面板服务异常',
   memory_recalled: '读取聊天与记忆', memory_processing_started: '开始整理记忆', memory_processing_completed: '记忆整理完成',
   memory_processing_failed: '记忆整理失败', memory_vector_fallback: '向量不可用，使用关键词检索', memory_summary_failed: '聊天摘要整理失败', memory_image_unavailable: '图片暂时无法读取',
   memory_image_described: '图片描述已生成',

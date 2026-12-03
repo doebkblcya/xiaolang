@@ -8,10 +8,22 @@ import type { PluginConfig, PluginEntry } from './config.js';
 import { emitLog, object } from './contracts.js';
 import { registerPanel } from './panel.js';
 import { Failure } from './errors.js';
-import { officialIds, officialModule } from './plugin-catalog.js';
+import { corePluginIds, officialIds, officialModule } from './plugin-catalog.js';
 import { fileURLToPath } from 'node:url';
 
-export interface PluginStatus { id: string; state: 'active' | 'disabled' | 'pending' }
+export interface PluginStatus { id: string; state: 'active' | 'disabled' | 'pending' | 'failed' }
+
+/** Keeps the actionable part of an activation error (e.g. EACCES on a certificate) without dumping stacks. */
+export function describeError(error: unknown): string {
+  if (error instanceof Failure) return error.code;
+  if (!(error instanceof Error)) return String(error).slice(0, 300);
+  const code = (error as NodeJS.ErrnoException).code;
+  const cause = error.cause instanceof Error ? ` <- ${describeError(error.cause)}` : '';
+  return `${error.name}${code ? ` ${code}` : ''}: ${error.message}${cause}`.slice(0, 300);
+}
+function isCore(entry: PluginEntry, settings: PluginConfig): boolean {
+  return corePluginIds.includes(entry.id) || entry.id === settings.chat || entry.id === settings.trigger;
+}
 
 function fail(ctx: Context, code: string, plugin: string, dependencies?: string[]): never {
   emitLog(ctx, { code, plugin, dependencies });
@@ -120,20 +132,38 @@ export async function configurePlugins(ctx: Context, settings: PluginConfig, cha
   try {
     await ctx.loader.root.update(rows);
     await ctx.loader.await();
-  } catch { fail(ctx, 'plugin_activation_failed', 'loader'); }
+  } catch (error) {
+    emitLog(ctx, { code: 'plugin_activation_failed', plugin: 'loader', fields: [{ label: '异常', value: describeError(error) }] });
+    throw new Failure('plugin_activation_failed');
+  }
 }
 
+/**
+ * Core plugins keep fail-fast startup (and the settings rollback that depends on it). Optional plugins such as the
+ * panel, web, MCP or reminders are reported as failed, with the underlying error, while chat keeps running.
+ */
 export async function checkPlugins(ctx: Context, settings: PluginConfig, chatEnabled: boolean): Promise<PluginStatus[]> {
   await ctx.loader.await();
-  return settings.entries.map(entry => {
-    if (disabled(entry, settings, chatEnabled)) return { id: entry.id, state: 'disabled' };
+  const statuses: PluginStatus[] = [];
+  for (const entry of settings.entries) {
+    if (disabled(entry, settings, chatEnabled)) { statuses.push({ id: entry.id, state: 'disabled' }); continue; }
     const fiber = ctx.loader.store[entry.id]?.fiber;
     if (fiber?.state === FiberState.PENDING) {
       const missing = Object.keys(fiber.inject).filter(name => fiber.parent.get(name) === undefined);
       emitLog(ctx, { code: 'plugin_dependency_missing', plugin: entry.id, dependencies: missing });
-      return { id: entry.id, state: 'pending' as const };
+      statuses.push({ id: entry.id, state: 'pending' });
+      continue;
     }
-    if (fiber?.state !== FiberState.ACTIVE) return fail(ctx, 'plugin_activation_failed', entry.id);
-    return { id: entry.id, state: 'active' };
-  });
+    if (fiber?.state === FiberState.ACTIVE) { statuses.push({ id: entry.id, state: 'active' }); continue; }
+    // A failed fiber rethrows its activation error from await(); other states have no error to report.
+    const reason = fiber?.state === FiberState.FAILED ? await fiber.await().then(() => undefined, (error: unknown) => error) : undefined;
+    const fields = reason === undefined ? undefined : [{ label: '异常', value: describeError(reason) }];
+    if (isCore(entry, settings)) {
+      emitLog(ctx, { code: 'plugin_activation_failed', plugin: entry.id, fields });
+      throw new Failure('plugin_activation_failed');
+    }
+    emitLog(ctx, { code: 'plugin_degraded', plugin: entry.id, level: 'error', fields });
+    statuses.push({ id: entry.id, state: 'failed' });
+  }
+  return statuses;
 }
