@@ -19,7 +19,8 @@ export function describeError(error: unknown): string {
   if (!(error instanceof Error)) return String(error).slice(0, 300);
   const code = (error as NodeJS.ErrnoException).code;
   const cause = error.cause instanceof Error ? ` <- ${describeError(error.cause)}` : '';
-  return `${error.name}${code ? ` ${code}` : ''}: ${error.message}${cause}`.slice(0, 300);
+  // Node errno messages already start with their code ("EACCES: permission denied, ...").
+  return `${error.name}${code && !error.message.startsWith(code) ? ` ${code}` : ''}: ${error.message}${cause}`.slice(0, 300);
 }
 function isCore(entry: PluginEntry, settings: PluginConfig): boolean {
   return corePluginIds.includes(entry.id) || entry.id === settings.chat || entry.id === settings.trigger;

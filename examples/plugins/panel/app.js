@@ -30,7 +30,13 @@ function checkAccess(response) {
 }
 async function get(path) { const response = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(7000) }); checkAccess(response); if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); }
 let registeredPages = [], detailDeclarations = {}, customCleanup, customPageVersion = 0;
-function showView(requested) {
+const viewIcons = {
+  logs: 'M5 6.5h14M5 12h14M5 17.5h9', chats: 'M4.5 5.5h15v10h-9l-4.5 3.5v-3.5H4.5z', usage: 'M6 19.5v-7M12 19.5v-13M18 19.5v-9.5M4 19.5h16',
+  tooling: 'M14.7 6.3a4 4 0 0 0-5.2 5.2l-5 5 2.9 3 5-5a4 4 0 0 0 5.2-5.3l-2.4 2.4-2.6-.6-.6-2.6z', 'model-settings': 'M7.5 7.5h9v9h-9zM10 3.5v4M14 3.5v4M10 16.5v4M14 16.5v4M3.5 10h4M3.5 14h4M16.5 10h4M16.5 14h4',
+  'trigger-settings': 'M13 3.5 5.5 13h5.5l-1 7.5L17.5 11H12z', memories: 'M6 4.5h9.5a2.5 2.5 0 0 1 2.5 2.5v12.5H8.5A2.5 2.5 0 0 1 6 17zM6 17a2.5 2.5 0 0 1 2.5-2.5H18M9.5 8.5h5',
+  persona: 'M12 11.5a3.75 3.75 0 1 0 0-7.5 3.75 3.75 0 0 0 0 7.5zM5 20a7 7 0 0 1 14 0', reminders: 'M6.5 16V11a5.5 5.5 0 0 1 11 0v5l1.5 2h-14zM10 20.5h4',
+};
+function showView(requested, fromHistory = false) {
   customCleanup?.(); customCleanup = undefined;
   const version = ++customPageVersion;
   const page = registeredPages.find(page => page.id === requested || page.view === requested);
@@ -40,6 +46,9 @@ function showView(requested) {
   for (const section of document.querySelectorAll('.view')) section.hidden = section.id !== view;
   for (const button of document.querySelectorAll('.nav')) { button.classList.toggle('active', button.dataset.view === (page?.id ?? view)); if (button.dataset.view === (page?.id ?? view)) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); }
   $('page-title').textContent = page?.title ?? viewTitles[view] ?? requested;
+  // Keep the current page in the URL so refresh, bookmarks and the back button return to it.
+  const route = page?.id ?? view, target = route === 'overview' ? location.pathname + location.search : `#${encodeURIComponent(route)}`;
+  if (!fromHistory && decodeURIComponent(location.hash.slice(1)) !== (route === 'overview' ? '' : route)) history.pushState({ view: route }, '', target);
   document.title = `小狼 · ${$('page-title').textContent}`;
   window.scrollTo(0, 0);
   if (page?.entry) mountPanelContent(page, $(view)).then(cleanup => { if (version === customPageVersion) customCleanup = cleanup; else cleanup?.(); }).catch(() => notice('页面加载失败'));
@@ -70,7 +79,7 @@ async function loadPanel() {
       const button = element('button', 'nav'), mark = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       for (const [name, value] of Object.entries({ viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.65', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) mark.setAttribute(name, value);
       const shape = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      shape.setAttribute('d', 'M5 3.5h14v17H5zM9 8h6M9 12h6M9 16h3'); mark.append(shape);
+      shape.setAttribute('d', viewIcons[page.view] ?? 'M5 3.5h14v17H5zM9 8h6M9 12h6M9 16h3'); mark.append(shape);
       button.type = 'button'; button.dataset.view = page.id; button.append(mark, document.createTextNode(page.title));
       button.addEventListener('click', () => showView(page.id)); return button;
     }));
@@ -167,6 +176,8 @@ function renderLogs() {
     if (entry.preview !== undefined) body.append(element('p', 'log-preview', entry.preview));
     const result = [entry.reason ? reasons[entry.reason] ?? entry.reason : '', entry.errorCode, entry.durationMs === undefined ? '' : `${entry.durationMs} ms`].filter(Boolean);
     if (result.length) body.append(element('p', 'log-result', result.join(' · ')));
+    const cause = entry.fields?.find(field => field.label === '异常')?.value;
+    if (cause !== undefined) body.append(element('p', 'log-cause', String(cause)));
     if (display?.meta) {
       const detail = element('details', 'log-meta'); detail.dataset.log = String(seq); detail.open = open.has(String(seq));
       detail.append(element('summary', '', '技术信息'), element('div', 'mono', display.meta)); body.append(detail);
@@ -652,7 +663,8 @@ for (const button of document.querySelectorAll('[data-reminder-filter]')) button
 $('reminder-search').addEventListener('input', renderReminders);
 $('refresh-reminders').addEventListener('click', () => { reminderNamesAt = 0; refreshReminders(); });
 
-loadPanel();
+loadPanel().then(() => { const route = decodeURIComponent(location.hash.slice(1)); if (route) showView(route, true); });
+addEventListener('popstate', () => showView(decodeURIComponent(location.hash.slice(1)) || 'overview', true));
 poll();
 loadSettings();
 const timer = setInterval(poll, 2000);
@@ -1034,7 +1046,7 @@ function renderConversations() {
   $('conversation-list').replaceChildren(...conversationItems.map(item => {
     const button = element('button', `conversation-item${item.id === currentConversation?.id ? ' selected' : ''}`); button.type = 'button';
     if (item.id === currentConversation?.id) button.setAttribute('aria-current', 'true');
-    button.append(element('small', 'muted', item.scope === 'group' ? '群聊' : '私聊'), element('strong', '', conversationLabel(item)), element('span', 'conversation-preview', readablePreview(item.preview) || '（非文字消息）'));
+    button.append(element('small', 'muted', `${item.scope === 'group' ? '群聊' : '私聊'} · ${item.messages} 条`), element('strong', '', conversationLabel(item)), element('span', 'conversation-preview', readablePreview(item.preview) || '（非文字消息）'));
     button.addEventListener('click', () => { selectConversation(item).catch(() => { $('conversation-message').textContent = '读取会话失败，请重试。'; }); }); return button;
   }));
   if (!conversationItems.length) $('conversation-list').append(element('p', 'empty', '暂无匹配会话'));
