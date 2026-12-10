@@ -62,6 +62,7 @@ test('a batch selects non-last and multiple targets, generates once and sends to
   assert.equal(turns[0]?.plan?.id, turns[1]?.id);
   const records = app.ctx.store.records({ limit: 10 });
   assert.ok(!records.filter(row => row.direction === 'out').some(row => row.text.includes('"replies"')));
+  assert.deepEqual(records.filter(row => row.direction === 'out').map(row => row.reason), ['proactive', 'proactive'], 'replies remember they were volunteered');
   const decisions = app.ctx.processLogs.query({ event: 'proactive_decided', limit: 10 }).items;
   assert.deepEqual(decisions.map(item => item.entry.state), ['selected', 'selected', 'unselected']);
 });
@@ -70,7 +71,7 @@ test('invalid or duplicate selection targets never fall back to the last message
   for (const replies of [[], [{ seq: 99, reason: '历史消息' }], [{ seq: 1, reason: '重复' }, { seq: 1, reason: '重复' }]]) {
     const logs: Log[] = [], sent: number[] = [];
     const trigger = new ProactiveTrigger({ ...proactiveDefaults, enabled: true, idleMessages: 2 }, {
-      model: new FakeModel(async () => ({ role: 'assistant', content: JSON.stringify({ replies }) })), persona: '小狼',
+      model: new FakeModel(async () => ({ role: 'assistant', content: JSON.stringify({ replies }) })), persona: () => '小狼',
       history: () => [], imageContext: () => '', report: entry => logs.push(entry),
     });
     try {
@@ -84,7 +85,7 @@ test('invalid or duplicate selection targets never fall back to the last message
 test('active arrivals are judged separately and direct replies do not consume autonomous send quota', async () => {
   const model = new FakeModel(async () => ({ role: 'assistant', content: '{"replies":[]}' }));
   const trigger = new ProactiveTrigger({ ...proactiveDefaults, enabled: true, idleSeconds: 60, maxRepliesPerMinute: 1 }, {
-    model, persona: '小狼', history: () => [], imageContext: () => '', report() {},
+    model, persona: () => '小狼', history: () => [], imageContext: () => '', report() {},
   });
   const message = (seq: number) => ({ ...normalize(event(`消息${seq}`, seq), new FakeAdapter(), [])!, seq });
   try {
@@ -96,20 +97,24 @@ test('active arrivals are judged separately and direct replies do not consume au
   } finally { await trigger.clear(); }
 });
 
-test('all generated targets are validated before sending any part of a multi-reply', async t => {
-  for (const answer of [
-    { replies: [{ seq: 1, text: 'one' }, { seq: 1, text: 'duplicate' }] },
-    { replies: [{ seq: 1, text: 'one' }, { seq: 99, text: 'unknown' }] },
-    { replies: [{ seq: 1, text: 'missing target' }] },
-  ]) {
+test('a malformed item of a multi-reply drops only its own target; nothing valid sends nothing', async t => {
+  for (const [answer, delivered] of [
+    [{ replies: [{ seq: 1, text: 'one' }, { seq: 1, text: 'duplicate' }] }, 0],
+    [{ replies: [{ seq: 1, text: 'one' }, { seq: 99, text: 'unknown' }] }, 1],
+    [{ replies: [{ seq: 1, text: 'missing target' }] }, 1],
+    [{ replies: [{ seq: 1, text: '' }, { seq: 2, text: 'two' }] }, 1],
+    [{ nothing: true }, 0],
+  ] as const) {
     const cfg = settings(); cfg.trigger!.proactive!.idleMessages = 2;
     const adapter = new FakeAdapter(), model = new FakeModel(async messages => ({ role: 'assistant', content:
       JSON.stringify(messages[0]?.content?.startsWith('你负责判断QQ群聊天')
         ? { replies: [{ seq: 1, reason: '可回答' }, { seq: 2, reason: '可回答' }] } : answer) }));
     const app = await createApp(cfg, { adapter, model }); t.after(() => app.stop());
     app.ctx.intake.receive(event('第一个问题', 1)); app.ctx.intake.receive(event('第二个问题', 2)); await app.ctx.chat.idle();
-    assert.equal(adapter.sent.length, 0);
-    assert.ok(app.ctx.historyReader.recent(5).items.every(turn => turn.errorCode === 'proactive_reply_invalid'));
+    assert.equal(adapter.sent.length, delivered);
+    const turns = app.ctx.historyReader.recent(5).items;
+    assert.equal(turns.filter(turn => turn.errorCode === 'proactive_reply_invalid').length, 2 - delivered);
+    assert.equal(turns.filter(turn => turn.state === 'completed').length, delivered);
   }
 });
 

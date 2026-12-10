@@ -9,7 +9,7 @@ import { estimateCost, pricing, pricePeriod } from './usage-pricing.js';
 export const usagePurposes = ['chat', 'proactive', 'memory_extract', 'memory_summary', 'persona_learn', 'image_description', 'image_inspect',
   'embedding_recall', 'embedding_index', 'embedding_test', 'web_search', 'web_fetch', 'decision', 'rerank', 'eval', 'other'] as const;
 export type UsagePurpose = typeof usagePurposes[number];
-export interface UsageContext { turn?: string; step?: number; scope?: 'private' | 'group'; compaction?: string }
+export interface UsageContext { turn?: string; step?: number; scope?: 'private' | 'group'; compaction?: string; /** Proactive judgement batch. */ batch?: string }
 interface Scope extends UsageContext { purpose: UsagePurpose; meter: UsageMeter }
 const scopes = new AsyncLocalStorage<Scope>();
 export interface RequestMeta { provider: 'deepseek' | 'bailian'; model: string; kind: 'chat' | 'embedding' | 'web'; streaming?: boolean; thinking?: string; attempt?: number }
@@ -109,6 +109,7 @@ export class UsageMeter {
     if (!columns.some(column => column.name === 'estimated_cost')) this.db.exec('ALTER TABLE usage_calls ADD COLUMN estimated_cost REAL');
     if (!columns.some(column => column.name === 'pricing_version')) this.db.exec('ALTER TABLE usage_calls ADD COLUMN pricing_version TEXT');
     if (!columns.some(column => column.name === 'compaction_id')) this.db.exec('ALTER TABLE usage_calls ADD COLUMN compaction_id TEXT');
+    if (!columns.some(column => column.name === 'batch_id')) this.db.exec('ALTER TABLE usage_calls ADD COLUMN batch_id TEXT');
     this.db.exec('CREATE INDEX IF NOT EXISTS usage_compaction ON usage_calls(compaction_id)');
     this.db.function('usage_estimate', { deterministic: true }, estimateCost);
     // Existing requests use this public rate snapshot as an approximation; actual token fields remain untouched.
@@ -118,9 +119,9 @@ export class UsageMeter {
   close(): void { this.db.close(); }
   begin(meta: RequestMeta, scope: Partial<Scope>, started: number): number | undefined {
     try {
-      return Number(this.db.prepare(`INSERT INTO usage_calls(started,purpose,provider,model,kind,streaming,thinking,attempt,turn_id,step,scope,compaction_id,state)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'running')`).run(started, scope.purpose ?? 'other', meta.provider, meta.model.slice(0, 120), meta.kind,
-        meta.streaming ? 1 : 0, meta.thinking ?? 'off', meta.attempt ?? 1, scope.turn ?? null, scope.step ?? null, scope.scope ?? null, scope.compaction ?? null).lastInsertRowid);
+      return Number(this.db.prepare(`INSERT INTO usage_calls(started,purpose,provider,model,kind,streaming,thinking,attempt,turn_id,step,scope,compaction_id,batch_id,state)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'running')`).run(started, scope.purpose ?? 'other', meta.provider, meta.model.slice(0, 120), meta.kind,
+        meta.streaming ? 1 : 0, meta.thinking ?? 'off', meta.attempt ?? 1, scope.turn ?? null, scope.step ?? null, scope.scope ?? null, scope.compaction ?? null, scope.batch ?? null).lastInsertRowid);
     } catch { this.failed(); return undefined; }
   }
   private failed(): void { try { this.report({ code: 'usage_record_failed', stage: 'usage', level: 'error', errorCode: 'usage_storage_failed' }); } catch { /* isolated observer */ } }
@@ -134,7 +135,7 @@ export class UsageMeter {
     } catch { this.failed(); }
     try {
       this.report({ code: 'api_usage', stage: 'usage', usageId: id, purpose: scope?.purpose ?? 'other', provider: meta.provider, model: meta.model,
-        turn: scope?.turn, step: scope?.step, scope: scope?.scope, attempt: meta.attempt ?? 1, durationMs, state: error ? 'failed' : 'success',
+        turn: scope?.turn, step: scope?.step, scope: scope?.scope, ...(scope?.batch ? { batchId: scope.batch } : {}), attempt: meta.attempt ?? 1, durationMs, state: error ? 'failed' : 'success',
         ...(error ? { errorCode: error } : {}), ...(u.input !== null ? { inputTokens: u.input } : {}), ...(u.output !== null ? { outputTokens: u.output } : {}),
         ...(u.total !== null ? { totalTokens: u.total } : {}), ...(u.cached !== null ? { cachedTokens: u.cached } : {}),
         ...(u.reasoning !== null ? { reasoningTokens: u.reasoning } : {}), reason: u.total === null ? meta.kind === 'web' ? '按次调用，未返回 Token 用量' : '接口未返回完整用量，不能视为零消耗' : undefined });
@@ -159,7 +160,7 @@ export class UsageMeter {
     const matched = Number(this.db.prepare(`SELECT COUNT(*) count FROM usage_calls WHERE ${itemWhere}`).get(...args)!.count);
     const items = this.db.prepare(`SELECT id,started,finished,duration_ms durationMs,purpose,provider,model,kind,streaming,thinking,attempt,
       turn_id turn,step,scope,state,error_code errorCode,request_id requestId,input_tokens input,output_tokens output,total_tokens total,
-      cached_tokens cached,reasoning_tokens reasoning,estimated_cost estimatedCost,pricing_version pricingVersion,compaction_id compaction FROM usage_calls WHERE ${itemWhere} AND id<? ORDER BY id DESC LIMIT 51`).all(...args, query.before ?? Number.MAX_SAFE_INTEGER);
+      cached_tokens cached,reasoning_tokens reasoning,estimated_cost estimatedCost,pricing_version pricingVersion,compaction_id compaction,batch_id batch FROM usage_calls WHERE ${itemWhere} AND id<? ORDER BY id DESC LIMIT 51`).all(...args, query.before ?? Number.MAX_SAFE_INTEGER);
     const next = items.length > 50 ? Number(items[49]!.id) : null;
     return { range, from, to, timezone: 'Asia/Shanghai', firstRecorded: this.db.prepare('SELECT MIN(started) time FROM usage_calls').get()!.time ?? null,
       pricing, summary, byPurpose, byModel, daily, issue, matched, items: items.slice(0, 50).map(row => {

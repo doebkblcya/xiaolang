@@ -116,7 +116,11 @@ export interface Store {
   /** The seq of a session's `count`-th newest message, or of its oldest when it has fewer. */
   rangeStart?(session: string, count: number): number | undefined;
 }
-export interface ChatRecord { seq: number; session: string; direction: 'in' | 'out'; message: Message; text: string }
+export interface ChatRecord {
+  seq: number; session: string; direction: 'in' | 'out'; message: Message; text: string;
+  /** For replies: the trigger reason of the turn that sent it ('proactive' for autonomous ones). */
+  reason?: string;
+}
 export interface Reminders {
   detail?(id: string): Record<string, unknown>;
   start(): void;
@@ -178,6 +182,8 @@ export interface Trigger {
   current?(message: Message): boolean;
   begin?(message: Message): AbortSignal | undefined;
   beforeReply?(message: Message, signal: AbortSignal): Promise<void>;
+  /** An autonomous reply to this message was delivered; only delivered replies count against the send quota. */
+  delivered?(message: Message): void;
   idle?(): Promise<void>;
   clear?(): Promise<void>;
 }

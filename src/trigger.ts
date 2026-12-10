@@ -2,6 +2,7 @@ import type { Plugin } from 'cordis';
 import type { Config } from './config.js';
 import { ProactiveTrigger } from './proactive.js';
 import { emitLog, messageLog } from './contracts.js';
+import type { Message } from './contracts.js';
 
 export { triggerSettings } from './trigger-config.js';
 import { triggerSettings } from './trigger-config.js';
@@ -10,7 +11,9 @@ import { triggerSettings } from './trigger-config.js';
 export const triggerPlugin: Plugin.Object<Config> = {
   name: 'xiaolang-trigger', inject: ['store', 'model'], apply(ctx, config) {
     const settings = triggerSettings(config);
-    const proactive = new ProactiveTrigger(settings.proactive, { model: ctx.model, persona: config.persona, usage: ctx.get('usage'),
+    // The judgement reads the same persona instructions as the reply (src/chat.ts), not the bare base persona.
+    const persona = (message: Message) => { const service = ctx.get('persona'); return service?.promptParts?.(message).instructions ?? service?.prompt(message) ?? config.persona; };
+    const proactive = new ProactiveTrigger(settings.proactive, { model: ctx.model, persona, usage: ctx.get('usage'),
       history: (message, limit) => ctx.store.records({ session: message.session, before: message.seq + 1, limit }),
       repliesAfter: message => ctx.store.records({ session: message.session, limit: 100 }),
       record: seq => ctx.store.record(seq),
@@ -28,7 +31,7 @@ export const triggerPlugin: Plugin.Object<Config> = {
       return undefined;
     }, observe: (message, dispatch) => proactive.observe(message, dispatch),
     queued: (message, reason) => proactive.queued(message, reason), settled: (message, replied) => proactive.settled(message, replied),
-    current: message => proactive.current(message), begin: message => proactive.begin(message), beforeReply: (message, signal) => proactive.beforeReply(message, signal), idle: () => proactive.idle(), clear: () => proactive.clear() });
+    current: message => proactive.current(message), begin: message => proactive.begin(message), beforeReply: (message, signal) => proactive.beforeReply(message, signal), delivered: message => proactive.delivered(message), idle: () => proactive.idle(), clear: () => proactive.clear() });
   },
 };
 

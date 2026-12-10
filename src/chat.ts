@@ -157,15 +157,25 @@ async function runTurn(ctx: Context, config: Config, turn: Turn, signal: AbortSi
       if (turns.length > 1) {
         let raw: { replies?: unknown };
         try { raw = JSON.parse(response.content.replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '')); } catch { throw new Failure('proactive_reply_invalid'); }
-        if (!raw || !Array.isArray(raw.replies) || raw.replies.length !== turns.length) throw new Failure('proactive_reply_invalid');
+        if (!raw || !Array.isArray(raw.replies)) throw new Failure('proactive_reply_invalid');
+        // A malformed, unknown or duplicated item only costs its own target; the others are still sent.
+        const duplicated = new Set<number>();
         for (const item of raw.replies) {
-          if (!item || !Number.isSafeInteger(item.seq) || !turns.some(target => target.message.seq === item.seq) || replies.has(item.seq)
-            || typeof item.text !== 'string' || !item.text.trim()) throw new Failure('proactive_reply_invalid');
-          replies.set(item.seq, item.text);
+          if (!item || !Number.isSafeInteger(item.seq) || !turns.some(target => target.message.seq === item.seq) || typeof item.text !== 'string' || !item.text.trim()) continue;
+          if (replies.has(item.seq)) duplicated.add(item.seq); else replies.set(item.seq, item.text);
         }
+        for (const seq of duplicated) replies.delete(seq);
+        if (!replies.size) throw new Failure('proactive_reply_invalid');
       } else replies.set(turn.message.seq, response.content);
       for (const target of turns) {
         check(signal);
+        if (!replies.has(target.message.seq)) {
+          // Settled here, so a later failure of another target cannot overwrite this outcome.
+          ctx.store.state(target.id, 'failed', 'proactive_reply_invalid'); completed.add(target.id);
+          log(ctx, 'proactive_reply_invalid', target.id, 'model', { ...messageLog(target.message), errorCode: 'proactive_reply_invalid', batchId: turn.plan?.id, state: 'failed', level: 'warn',
+            reason: '这一条的回复缺失或格式不合格，只丢弃这一条' });
+          continue;
+        }
         if (turn.reason === 'proactive') {
           if (ctx.trigger.current?.(target.message) === false) throw new Failure('proactive_superseded');
           await ctx.trigger.beforeReply?.(target.message, signal);
@@ -175,6 +185,7 @@ async function runTurn(ctx: Context, config: Config, turn: Turn, signal: AbortSi
         attempted.add(target.id);
         if (stream) await stream.finish(protocol);
         else await ctx.output.send(target, text, turns.length > 1 ? [{ role: 'assistant', content: text }] : protocol, signal);
+        if (turn.reason === 'proactive') ctx.trigger.delivered?.(target.message);
         ctx.store.state(target.id, 'completed'); completed.add(target.id);
         log(ctx, 'turn_completed', target.id, 'complete', { ...messageLog(target.message), durationMs: elapsed(queuedAt), state: 'completed', batchId: turn.plan?.id });
       }

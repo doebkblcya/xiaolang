@@ -65,7 +65,7 @@ test('the live judging path keeps complete candidates, splits stable history fro
   });
   let history = rows;
   const trigger = new ProactiveTrigger({ ...proactiveDefaults, enabled: true, idleMessages: 1 }, {
-    model, persona: '小狼', history: () => history, imageContext: () => '', report: entry => logs.push(entry),
+    model, persona: () => '小狼', history: () => history, imageContext: () => '', report: entry => logs.push(entry),
   });
   try {
     trigger.observe(pending, () => assert.fail('silent selection must not dispatch'));
@@ -85,7 +85,7 @@ test('judgement sees replies sent after a waiting candidate without treating lat
   const model = new FakeModel(async () => ({ role: 'assistant', content: '{"replies":[]}' }));
   const candidate = message(41, 'README 和 License 补齐了就更像样');
   const trigger = new ProactiveTrigger({ ...proactiveDefaults, enabled: true, idleMessages: 1 }, {
-    model, persona: '小狼', history: () => [record(40, '评价一下开源精神')],
+    model, persona: () => '小狼', history: () => [record(40, '评价一下开源精神')],
     repliesAfter: () => [record(39, '旧回复', 'out'), record(42, '开源精神不错。', 'out'),
       record(43, '后来收到的话'), record(44, '别的群回复', 'out')].map(row => row.seq === 44 ? { ...row, session: 'other' } : row),
     imageContext: () => '', report: () => {},
@@ -97,5 +97,44 @@ test('judgement sees replies sent after a waiting candidate without treating lat
     assert.deepEqual(input.candidates.map((row: { seq: number }) => row.seq), [41]);
     assert.deepEqual(input.pending, [41]);
     assert.ok(!input.recent.some((row: { seq: number }) => row.seq > 41));
+  } finally { await trigger.clear(); }
+});
+
+test('history marks Xiaolang\'s own lines with time, target and mode, and flags other bot accounts', async () => {
+  const bot = message(50, '我是另一个机器人'); bot.metadata = { ...bot.metadata, author: { bot: true } };
+  const summoned = { ...record(52, '被叫到时说的话', 'out'), reason: 'mention' }, volunteered = { ...record(53, '自己插的一句', 'out'), reason: 'proactive' };
+  summoned.message = { ...summoned.message, seq: 51, time: Date.parse('2026-12-10T12:05:00Z') };
+  volunteered.message = { ...volunteered.message, seq: 51, time: Date.parse('2026-12-10T12:06:00Z') };
+  const rows = [{ seq: 50, session: bot.session, direction: 'in' as const, message: bot, text: bot.text }, record(51, '普通成员'), summoned, volunteered];
+  const { items } = anchoredProactiveHistory(rows, [message(54)], undefined, { limit: 10, imageContext: () => '' });
+  assert.deepEqual(items.map(item => [item.speaker, item.otherBot, item.time, item.replyTo, item.via]), [
+    ['member', true, undefined, undefined, undefined], ['member', undefined, undefined, undefined, undefined],
+    ['self', undefined, '20:05', 51, 'summoned'], ['self', undefined, '20:06', 51, 'proactive']]);
+
+  const model = new FakeModel(async () => ({ role: 'assistant', content: '{"replies":[]}' }));
+  const trigger = new ProactiveTrigger({ ...proactiveDefaults, enabled: true, idleMessages: 1 }, {
+    model, persona: target => `人设给 ${target.seq}`, history: () => [], imageContext: () => '', report: () => {} });
+  try {
+    trigger.observe(bot, () => {}); await trigger.idle();
+    assert.deepEqual(JSON.parse(model.requests[0]![2]!.content!).candidates[0].otherBot, true);
+    assert.match(model.requests[0]![0]!.content!, /与正式回复相同[\s\S]*人设给 50/);
+  } finally { await trigger.clear(); }
+});
+
+test('the autonomous send quota counts delivered replies only', async () => {
+  const model = new FakeModel(async () => ({ role: 'assistant', content: '{"replies":[{"seq":1,"reason":"可接"}]}' }));
+  const trigger = new ProactiveTrigger({ ...proactiveDefaults, enabled: true, idleMessages: 1, maxRepliesPerMinute: 1 }, {
+    model, persona: () => '小狼', history: () => [], imageContext: () => '', report: () => {} });
+  try {
+    const target = message(1);
+    trigger.observe(target, () => {}); await trigger.idle();
+    const signal = new AbortController().signal;
+    await trigger.beforeReply(target, signal);
+    await trigger.beforeReply(target, signal);
+    trigger.delivered(target);
+    const waiting = new AbortController();
+    const blocked = trigger.beforeReply(target, waiting.signal).then(() => 'sent', () => 'waited');
+    setTimeout(() => waiting.abort(), 30);
+    assert.equal(await blocked, 'waited', 'one delivered reply exhausts a quota of one');
   } finally { await trigger.clear(); }
 });

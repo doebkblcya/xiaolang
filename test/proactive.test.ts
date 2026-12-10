@@ -18,7 +18,7 @@ function message(seq: number, group = 100, text = `消息${seq}`) {
 function controller(model = new FakeModel(async () => ({ role: 'assistant', content: '{"replies":[]}' })), overrides = {}) {
   const sent: number[] = [], logs: Log[] = [];
   const value = new ProactiveTrigger({ ...proactiveDefaults, enabled: true, idleSeconds: 0.04, idleMessages: 3, ...overrides }, {
-    model, persona: '小狼', history: message => [{ seq: message.seq, session: message.session, direction: 'in', message, text: message.text }],
+    model, persona: () => '小狼', history: message => [{ seq: message.seq, session: message.session, direction: 'in', message, text: message.text }],
     imageContext: () => '', report: entry => logs.push(entry),
   });
   return { value, model, sent, logs, observe: (seq: number, group = 100) => value.observe(message(seq, group), message => sent.push(message.seq)) };
@@ -67,15 +67,22 @@ test('proactive groups use exclusions; legacy allowed groups are cleared rather 
   assert.equal(proactiveDefaults.idleSeconds, 60); assert.equal(proactiveDefaults.idleMessages, 20);
 });
 
-test('activation is group-local, expires without participation, and a new summons invalidates an in-flight judgement', async () => {
+test('activation is group-local, expires without participation, and a summons interrupts an in-flight judgement without dropping it', async () => {
   const started = deferred(), late = deferred<ModelMessage>();
   const instance = controller(new FakeModel(async () => { started.resolve(); return late.promise; }), { idleMessages: 1 });
   instance.observe(1); await started.promise;
-  instance.value.queued(message(2), 'mention');
+  instance.value.queued(message(3), 'mention');
   late.resolve({ role: 'assistant', content: '{"replies":[{"seq":1,"reason":"接话"}]}' });
   await instance.value.idle();
-  assert.equal(instance.sent.length, 0);
-  instance.value.settled(message(2), true);
+  assert.equal(instance.sent.length, 0, 'nothing is volunteered while the summoned reply is pending');
+  assert.ok(instance.logs.some(log => log.code === 'proactive_requeued' && log.messageId === message(1).key));
+  instance.observe(4);
+  assert.ok(instance.logs.some(log => log.code === 'proactive_observing' && log.state === 'active'), 'activation starts when the summons is queued');
+  instance.value.settled(message(3), true);
+  await instance.value.idle();
+  assert.equal(instance.model.requests.length, 3, 'the interrupted message and the active arrival are judged after the reply');
+  assert.deepEqual(JSON.parse(instance.model.requests[1]![2]!.content!).candidates.map((item: { seq: number }) => item.seq), [1]);
+  assert.deepEqual(instance.sent, [1]);
   await instance.value.clear();
 
   const groups = controller(undefined, { activeSeconds: 0.03, idleSeconds: 0.01 });

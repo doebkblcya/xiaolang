@@ -91,3 +91,10 @@ test('calendar date filters use Beijing boundaries and include every request on 
   assert.equal(meter.view({range:'yesterday'}).summary.estimatedCost,page.summary.estimatedCost);
   for(const query of [{range:'custom',dateFrom:'2026-02-30',dateTo:'2026-03-01'}, {range:'custom',dateFrom:'2026-10-27',dateTo:'2026-10-26'}, {range:'custom',dateFrom:'2026-10-26'}, {range:'custom',dateFrom:'2026-10-26',dateTo:'2026-10-28'}])assert.throws(()=>meter.view(query),{code:'invalid_usage_query'});
 });
+
+test('proactive judgement calls carry their batch id', async t => {
+  const meter = new UsageMeter(':memory:'); t.after(() => meter.close());
+  const model = new DeepSeekModel(config().model, 'secret-key', (async () => Response.json(answer({ prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 }))) as typeof fetch, meter);
+  await withUsage(meter, 'proactive', { scope: 'group', batch: '00000000-0000-4000-8000-0000000000aa' }, () => model.complete([], [], signal()));
+  assert.equal(meter.view({ range: 'all' }).items[0]!.batch, '00000000-0000-4000-8000-0000000000aa');
+});

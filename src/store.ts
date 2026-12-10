@@ -93,8 +93,10 @@ export class SqliteStore implements Store {
         if (typeof sentAt === 'number') message.time = sentAt;
       }
       message.seq = row.direction === 'in' ? Number(row.seq) : Number(row.source_seq);
+      // A reply remembers whether it was summoned or volunteered, so later judgements can tell the two apart.
+      const reason = row.direction === 'out' ? this.db.prepare('SELECT reason FROM turns WHERE message_key=?').get(message.key)?.reason : undefined;
       return [{ seq: Number(row.seq), direction: row.direction as 'in' | 'out', session: String(row.session), message,
-        text: row.direction === 'in' ? render(message) : String((JSON.parse(String(row.payload)) as { text: string }).text) }];
+        text: row.direction === 'in' ? render(message) : String((JSON.parse(String(row.payload)) as { text: string }).text), ...(reason ? { reason: String(reason) } : {}) }];
     });
   }
   record(seq: number) { return this.records({ after: seq - 1, before: seq + 1, limit: 1 })[0]; }

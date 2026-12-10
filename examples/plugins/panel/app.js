@@ -1157,6 +1157,7 @@ function decisionLabel(decision) {
   if (decision.code === 'proactive_skipped') return '已跳过';
   if (decision.code === 'proactive_judge_failed') return '判断异常';
   if (decision.code === 'proactive_observing') return '等待判断';
+  if (decision.code === 'proactive_requeued') return '召唤后重新判断';
   if (decision.code === 'proactive_judge_started') return '判断中';
   return { selected: '被选中回复', unselected: '本批未选中', silent: '无需插话', speak: '本批决定接话' }[decision.state] ?? '已判断';
 }
@@ -1172,11 +1173,11 @@ async function openMessageProcessing(conversation, seq) {
     const meta = element('div', 'detail-meta'); meta.append(element('strong', '', message.name), element('span', '', time(message.time, true)), badge(detail.turn?.state ?? 'no_trigger'));
     root.replaceChildren(meta);
     const direct = records.filter(item => item.entry.code === 'trigger_unmatched' || item.entry.code === 'trigger_matched' && item.entry.reason !== 'proactive').at(-1)?.entry;
-    const decision = records.filter(item => ['proactive_observing', 'proactive_judge_started', 'proactive_decided', 'proactive_skipped', 'proactive_judge_failed'].includes(item.entry.code)).at(-1)?.entry;
+    const decision = records.filter(item => ['proactive_observing', 'proactive_judge_started', 'proactive_decided', 'proactive_skipped', 'proactive_requeued', 'proactive_judge_failed'].includes(item.entry.code)).at(-1)?.entry;
     const facts = element('div', 'message-facts');
     const fact = (label, value) => { facts.append(element('span', 'muted', label), element('span', '', value)); };
     fact('直接触发', detail.turn && detail.turn.reason !== 'proactive' ? reasons[detail.turn.reason] ?? detail.turn.reason : direct?.reason ? reasons[direct.reason] ?? direct.reason : '未保存直接判断记录');
-    if (decision) fact('最近插话判断', [decisionLabel(decision), decision.reason, ...(decision.fields ?? []).map(field => `${field.label}：${field.value}`)].filter(Boolean).join(' · '));
+    if (decision) fact('最近插话判断', [decisionLabel(decision), decision.reason, ...(decision.fields ?? []).map(field => `${field.label}：${field.value}`), decision.batchId ? `批次 ${decision.batchId.slice(0, 8)}` : ''].filter(Boolean).join(' · '));
     else if (!detail.turn) fact('处理原因', records.findLast(item => item.entry.code === 'message_ignored')?.entry.reason === 'chat_disabled' ? '聊天链路已停用' : '未保存插话判断记录');
     root.append(facts);
     if (detail.images?.length) for (const image of detail.images) root.append(detailSection(`图片描述 · ${image.imageId}`, imageDescription(image)));
@@ -1428,6 +1429,7 @@ function usageRecord(row) {
     const button = element('button', 'link', '摘要分段详情'), detail = element('div'); button.type = 'button';
     button.addEventListener('click', () => { button.hidden = true; loadSegment(row.compaction, detail); }); meta.append(button, detail);
   }
+  if (row.batch) meta.append(element('p', 'mono', `插话判断批次：${row.batch.slice(0, 8)}（消息详情的“最近插话判断”显示同一编号）`));
   if (row.requestId) meta.append(element('p', 'mono', `平台请求 ID：${row.requestId}`));
   if (row.errorCode) meta.append(element('p', 'error-box', row.errorCode));
   if (row.total === null && row.kind !== 'web') meta.append(element('p', 'muted', '未返回完整 Token 用量'));
