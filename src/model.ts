@@ -65,20 +65,20 @@ export class DeepSeekModel implements Model {
       }
     }
   }
-  private request(messages: ModelMessage[], tools: ToolSchema[], signal: AbortSignal, write: ((delta: string) => Promise<void>) | undefined, config: Config['model'], attempt: number) {
+  private request(messages: ModelMessage[], tools: ToolSchema[], signal: AbortSignal, write: ((delta: string) => Promise<void>) | undefined, config: Config['model'] & ModelOptions, attempt: number) {
     return meterRequest({ provider: 'deepseek', model: config.name, kind: 'chat', streaming: !!write,
       thinking: config.thinking ? config.reasoningEffort ?? 'enabled' : 'off', attempt },
     capture => this.once(messages, tools, signal, write, config, capture), this.meter);
   }
   private async once(messages: ModelMessage[], tools: ToolSchema[], signal: AbortSignal, write: ((delta: string) => Promise<void>) | undefined,
-    config: Config['model'], capture: (body: unknown) => void): Promise<ModelMessage> {
+    config: Config['model'] & ModelOptions, capture: (body: unknown) => void): Promise<ModelMessage> {
     const combined = AbortSignal.any([signal, AbortSignal.timeout(config.timeoutMs)]);
     let response: Response;
     try {
       response = await this.fetcher(`${config.baseUrl.replace(/\/$/, '')}/chat/completions`, {
         method: 'POST', redirect: 'error', signal: combined,
         headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: config.name, messages: messages.map(({ images, ...message }) => {
+        body: JSON.stringify({ model: config.name, messages: messages.map(({ images, logprobs: _logprobs, ...message }) => {
           // Preserve actual tool-continuation thoughts; older non-thinking chat has no reasoning state.
           if (config.thinking && tools.length && message.role === 'assistant' && message.reasoning_content === undefined) message.reasoning_content = '';
           return images?.length ? { ...message, content: [
@@ -89,7 +89,8 @@ export class DeepSeekModel implements Model {
             ...(config.reasoningEffort ? { reasoning_effort: config.reasoningEffort } : {}),
             ...(config.topP !== undefined ? { top_p: config.topP } : {}),
           } : config.temperature !== undefined ? { temperature: config.temperature } : {}),
-          ...(config.stop?.length ? { stop: config.stop } : {}), ...(tools.length ? { tools } : {}) }),
+          ...(config.stop?.length ? { stop: config.stop } : {}), ...(tools.length ? { tools } : {}),
+          ...(config.logprobs && !write ? { logprobs: true, top_logprobs: config.logprobs } : {}) }),
       });
     } catch {
       check(signal);
@@ -110,8 +111,10 @@ export class DeepSeekModel implements Model {
     const body = object(raw);
     const choices = body?.choices;
     const choice = Array.isArray(choices) ? object(choices[0]) : undefined;
-    if (choice?.finish_reason === 'length') throw new Failure('model_output_truncated');
-    if (!choice || !['stop', 'tool_calls'].includes(String(choice.finish_reason))) throw new Failure('model_invalid_response');
+    // A logprob readout asks for a single token on purpose, so a length stop is its normal end.
+    const readout = !!config.logprobs && !write;
+    if (choice?.finish_reason === 'length' && !readout) throw new Failure('model_output_truncated');
+    if (!choice || !['stop', 'tool_calls', ...(readout ? ['length'] : [])].includes(String(choice.finish_reason))) throw new Failure('model_invalid_response');
     const message = object(choice.message);
     if (message?.role !== 'assistant') throw new Failure('model_invalid_response');
     const result: ModelMessage = { role: 'assistant', content: typeof message.content === 'string' ? message.content : null };
@@ -127,6 +130,10 @@ export class DeepSeekModel implements Model {
         ids.add(call.id);
         return { id: call.id, type: 'function', function: { name: fn.name, arguments: fn.arguments } };
       });
+    }
+    if (readout) {
+      result.logprobs = firstTokenAlternatives(choice.logprobs);
+      return result;
     }
     if (!result.tool_calls?.length && !result.content?.trim()) throw new Failure('model_empty_response');
     return result;
@@ -192,6 +199,18 @@ export class DeepSeekModel implements Model {
     } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
   }
 
+}
+
+/** Alternatives the provider reports for the first generated token. A logprob of -9999 means "outside the top list". */
+export function firstTokenAlternatives(raw: unknown): { token: string; logprob: number }[] {
+  const first = object(Array.isArray(object(raw)?.content) ? (object(raw)!.content as unknown[])[0] : undefined);
+  const alternatives = Array.isArray(first?.top_logprobs) ? first.top_logprobs : [];
+  if (!first || alternatives.length > 20) throw new Failure('model_invalid_logprobs');
+  return alternatives.map((item: unknown) => {
+    const entry = object(item);
+    if (typeof entry?.token !== 'string' || typeof entry.logprob !== 'number' || !Number.isFinite(entry.logprob) || entry.logprob > 0) throw new Failure('model_invalid_logprobs');
+    return { token: entry.token, logprob: entry.logprob };
+  });
 }
 
 /** Optional management-panel surfaces owned by this plugin. */

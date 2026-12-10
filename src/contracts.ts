@@ -45,6 +45,8 @@ export interface ModelMessage {
   tool_call_id?: string;
   reasoning_content?: string;
   images?: { url: string }[];
+  /** Response only: top alternatives for the first generated token when `ModelOptions.logprobs` was requested. */
+  logprobs?: { token: string; logprob: number }[];
 }
 export interface ToolSchema {
   type: 'function';
@@ -64,7 +66,11 @@ export interface ModelBalance {
   state: 'ready' | 'unsupported' | 'unavailable'; updated?: number; available?: boolean;
   balances?: { currency: 'CNY' | 'USD'; total: string; granted: string; toppedUp: string }[];
 }
-export interface ModelOptions { thinking?: boolean; reasoningEffort?: 'low' | 'high' | 'max'; maxOutputTokens?: number; timeoutMs?: number; retries?: number; temperature?: number; stop?: string[] }
+export interface ModelOptions {
+  thinking?: boolean; reasoningEffort?: 'low' | 'high' | 'max'; maxOutputTokens?: number; timeoutMs?: number; retries?: number; temperature?: number; stop?: string[];
+  /** Non-streaming only: return this many (1–20) alternatives for the first output token. Keep the default temperature; 0 collapses them. */
+  logprobs?: number;
+}
 export interface Adapter {
   platform: string;
   account: string;

@@ -10,7 +10,8 @@
     "build": "node scripts/patch-qq-sdk.mjs && node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\" && tsc -p tsconfig.json && node scripts/build-plugins.mjs",
     "check": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test dist/test/*.test.js",
-    "start": "node dist/src/main.js"
+    "start": "node dist/src/main.js",
+    "eval": "node dist/eval/run.js"
   },
   "dependencies": {
     "@cordisjs/plugin-loader": "1.0.0-rc.7",
