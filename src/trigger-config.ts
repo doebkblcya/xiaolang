@@ -11,18 +11,21 @@ export interface ProactiveSettings {
   historyMessages: number;
   maxRepliesPerMinute: number;
   thinking?: ThinkingLevel;
-  /** Shadow-run the scored policy next to the current judgement (records only, never replies). */
-  shadow?: boolean;
-  /** Candidates scored by the shadow run per Beijing day. */
-  shadowMaxPerDay?: number;
+  /**
+   * The scored policy next to the current judgement: `veto` lets the decision model drop the judgement's picks,
+   * `shadow` only records scores for every candidate, `off` skips it.
+   */
+  decider?: 'off' | 'shadow' | 'veto';
+  /** Candidates scored by the decision model per Beijing day; beyond it the current judgement decides alone. */
+  deciderMaxPerDay?: number;
   /** Coefficients of the scored policy; see src/proactive-policy.ts. */
   policy?: PolicyInput;
 }
 export const proactiveDefaults: ProactiveSettings = {
   enabled: false, excludedGroupIds: [], activeSeconds: 60, idleSeconds: 60,
-  idleMessages: 20, historyMessages: 30, maxRepliesPerMinute: 6, thinking: 'off', shadow: false, shadowMaxPerDay: 300,
+  idleMessages: 20, historyMessages: 30, maxRepliesPerMinute: 6, thinking: 'off', decider: 'veto', deciderMaxPerDay: 300,
 };
-const optional = new Set(['thinking', 'shadow', 'shadowMaxPerDay', 'policy']);
+const optional = new Set(['thinking', 'decider', 'deciderMaxPerDay', 'policy']);
 export const proactiveSchema = {
   type: 'object', additionalProperties: false, required: Object.keys(proactiveDefaults).filter(key => !optional.has(key)), properties: {
     enabled: { type: 'boolean' },
@@ -33,8 +36,8 @@ export const proactiveSchema = {
     historyMessages: { type: 'integer', minimum: 5, maximum: 100 },
     maxRepliesPerMinute: { type: 'integer', minimum: 1, maximum: 30 },
     thinking: { enum: ['off', 'low', 'high', 'max'] },
-    shadow: { type: 'boolean' },
-    shadowMaxPerDay: { type: 'integer', minimum: 0, maximum: 5000 },
+    decider: { enum: ['off', 'shadow', 'veto'] },
+    deciderMaxPerDay: { type: 'integer', minimum: 0, maximum: 5000 },
     policy: proactivePolicySchema,
   },
 };
@@ -43,6 +46,13 @@ export const proactiveSchema = {
 export function migrateProactiveConfig(raw: unknown): unknown {
   const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
   if (!record(raw) || !record(raw.trigger) || !record(raw.trigger.proactive)) return raw;
+  // 2026-12-10: the shadow-only switch became the three-way `decider` setting.
+  if (Object.hasOwn(raw.trigger.proactive, 'shadow') || Object.hasOwn(raw.trigger.proactive, 'shadowMaxPerDay')) {
+    const { shadow, shadowMaxPerDay, ...rest } = raw.trigger.proactive;
+    raw = { ...raw, trigger: { ...raw.trigger, proactive: { ...rest, ...(shadow === true && rest.decider === undefined ? { decider: 'shadow' } : {}),
+      ...(typeof shadowMaxPerDay === 'number' && rest.deciderMaxPerDay === undefined ? { deciderMaxPerDay: shadowMaxPerDay } : {}) } } };
+    if (!record(raw) || !record(raw.trigger) || !record(raw.trigger.proactive)) return raw;
+  }
   const previous = raw.trigger.proactive;
   if (!Object.hasOwn(previous, 'groupIds') || Object.hasOwn(previous, 'excludedGroupIds')) return raw;
   if (!Array.isArray(previous.groupIds) || previous.groupIds.length > 1000

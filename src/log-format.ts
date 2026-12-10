@@ -18,7 +18,8 @@ const labels: Record<string, string> = {
   memory_processing_failed: '记忆整理失败', memory_vector_fallback: '向量不可用，使用关键词检索', memory_segment_completed: '聊天摘要新增一段', memory_segment_failed: '聊天摘要分段失败', memory_segment_discarded: '原文已变动，摘要分段未采用', memory_image_unavailable: '图片暂时无法读取',
   memory_image_described: '图片描述已生成',
   proactive_state: '插话状态更新', proactive_observing: '收集待判断消息', proactive_judge_started: '判断是否接话',
-  proactive_decided: '接话判断完成', proactive_skipped: '本次未接话', proactive_requeued: '召唤后重新判断', proactive_judge_failed: '接话判断失败，保持沉默',
+  proactive_decided: '接话判断完成', proactive_skipped: '本次未接话', proactive_requeued: '召唤后重新判断', proactive_vetoed: '判断模型否决插话', proactive_scored: '判断模型打分',
+  proactive_score_failed: '判断模型打分失败', proactive_score_capped: '判断模型已达每日上限', proactive_outcome: '插话后的反应', proactive_judge_failed: '接话判断失败，保持沉默',
 };
 Object.assign(labels, { reminder_created: '已创建提醒', reminder_cancelled: '已取消提醒', reminder_queued: '提醒等待发送', reminder_send_started: '开始发送提醒', reminder_sent: '提醒已确认发送', reminder_failed: '提醒发送失败', reminder_unknown: '提醒发送结果未知', reminder_scheduler_failed: '提醒调度异常', reminder_history_failed: '提醒已发出，聊天记录写入失败' });
 Object.assign(labels, { persona_learning_started: '开始学习聊天表达', persona_learning_completed: '表达学习完成', persona_learning_failed: '表达学习未完成' });

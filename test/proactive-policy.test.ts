@@ -72,7 +72,7 @@ test('the shadow run scores every candidate, records it next to the current judg
   const model = new FakeModel(async messages => ({ role: 'assistant', content: JSON.parse(messages[2]!.content!).pending.includes(2) ? '{"replies":[{"seq":2,"reason":"可答"}]}' : '{"replies":[]}' }));
   const trigger = new ProactiveTrigger({ ...proactiveDefaults, enabled: true, idleMessages: 3 }, {
     model, persona: () => '人设正文', history: () => history, repliesAfter: () => history, imageContext: () => '', report: entry => logs.push(entry),
-    shadow: { decider, log, policy: () => proactivePolicyDefaults, maxPerDay: 4, botName: '小狼', outcomeMs: 30 } });
+    scoring: { mode: 'shadow', decider, log, policy: () => proactivePolicyDefaults, maxPerDay: 4, botName: '小狼', outcomeMs: 30 } });
   try {
     const batch = [message(1, '第一句', { time: Date.now() }), message(2, '有人会修吗', { time: Date.now() }), message(3, '第三句', { time: Date.now(), bot: true })];
     history = batch.map(incoming);
@@ -88,7 +88,7 @@ test('the shadow run scores every candidate, records it next to the current judg
     assert.equal(bySeq.get('1')!.decision, 'reply'); assert.equal(bySeq.get('2')!.features.vetoedCurrent, false);
     assert.ok(decider.states.every(state => state.startsWith('[小狼的人设]\n人设正文\n\n[插话准则]') && state.includes('[群聊记录]')));
     assert.ok(decider.states[1]!.startsWith(decider.states[0]!.split('\n\n最后一条')[0]!), 'later candidates extend the same prefix');
-    assert.ok(logs.some(entry => entry.code === 'proactive_shadow'));
+    assert.ok(logs.some(entry => entry.code === 'proactive_scored'));
 
     // Outcome of the autonomous reply: somebody quotes it within the window.
     const target = batch[1]!, reply = outgoing(4, target, 'proactive', Date.now());
@@ -103,6 +103,49 @@ test('the shadow run scores every candidate, records it next to the current judg
     trigger.observe(message(8, '最后', { time: Date.now() }), () => {});
     await trigger.idle();
     assert.equal(log.list('proactive').length, 4);
+  } finally { await trigger.clear(); }
+});
+
+class ScriptedDecider implements Decider {
+  readonly name = 'scripted';
+  calls = 0;
+  constructor(private reply: (state: string) => number | Error) {}
+  async decide(state: string): Promise<DecisionAnswer[]> {
+    this.calls++;
+    const value = this.reply(state);
+    if (value instanceof Error) throw value;
+    return [answer('addressed', [value, 1 - value]), answer('welcome', [value, 1 - value]), answer('kind', [0, 1, 0, 0])];
+  }
+}
+
+test('in veto mode the decision model drops the current judgement\'s picks it would not reply to, and a failure keeps them', async t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const log = new DecisionLog(db), logs: Log[] = [], sent: number[][] = [];
+  // Seq 1 scores high, seq 2 low; seq 4 makes the decider fail.
+  const decider = new ScriptedDecider(state => state.endsWith('#1。') ? 0.9 : state.endsWith('#4。') ? new Error('decision_unreadable') : 0.001);
+  let history: ChatRecord[] = [];
+  const model = new FakeModel(async messages => {
+    const pending: number[] = JSON.parse(messages[2]!.content!).pending;
+    return { role: 'assistant', content: JSON.stringify({ replies: pending.filter(seq => seq !== 3).map(seq => ({ seq, reason: '可接' })) }) };
+  });
+  const trigger = new ProactiveTrigger({ ...proactiveDefaults, enabled: true, idleMessages: 3 }, {
+    model, persona: () => '人设', history: () => history, imageContext: () => '', report: entry => logs.push(entry),
+    scoring: { mode: 'veto', decider, log, policy: () => proactivePolicyDefaults, maxPerDay: 100, botName: '小狼' } });
+  try {
+    const batch = [1, 2, 3].map(seq => message(seq, `第${seq}句`, { time: Date.now() }));
+    history = batch.map(incoming);
+    for (const item of batch) trigger.observe(item, (_target, _reason, plan) => sent.push(plan!.replies.map(reply => reply.seq)));
+    await trigger.idle();
+    assert.deepEqual(sent, [[1]], 'seq 2 is vetoed, seq 3 was never picked');
+    assert.equal(decider.calls, 2, 'only the picks are scored');
+    assert.ok(logs.some(entry => entry.code === 'proactive_vetoed' && entry.messageId === batch[1]!.key));
+    assert.equal(log.list('proactive').length, 2);
+
+    const failing = [4, 5, 6].map(seq => message(seq, `第${seq}句`, { time: Date.now() }));
+    history = [...history, ...failing.map(incoming)];
+    for (const item of failing) trigger.observe(item, (_target, _reason, plan) => sent.push(plan!.replies.map(reply => reply.seq)));
+    await trigger.idle();
+    assert.deepEqual(sent[1], [4], 'a failed score keeps the pick; the low score of 5 still vetoes; 6 was picked too');
   } finally { await trigger.clear(); }
 });
 

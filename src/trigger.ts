@@ -17,17 +17,18 @@ export const triggerPlugin: Plugin.Object<Config> = {
     const settings = triggerSettings(config);
     // The judgement reads the same persona instructions as the reply (src/chat.ts), not the bare base persona.
     const persona = (message: Message) => { const service = ctx.get('persona'); return service?.promptParts?.(message).instructions ?? service?.prompt(message) ?? config.persona; };
-    let shadow: ConstructorParameters<typeof ProactiveTrigger>[1]['shadow'];
-    if (settings.proactive.enabled && settings.proactive.shadow) {
+    let scoring: ConstructorParameters<typeof ProactiveTrigger>[1]['scoring'];
+    const deciderMode = settings.proactive.decider ?? 'veto';
+    if (settings.proactive.enabled && deciderMode !== 'off') {
       const db = new DatabaseSync(config.database);
       db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
       const log = new DecisionLog(db), policy = policySettings(settings.proactive.policy);
       log.prune();
       ctx.effect(() => () => db.close());
-      shadow = { decider: new LogprobDecider(ctx.model, { name: 'deepseek-logprob', timeoutMs: 15000 }), log, policy: () => policy,
-        maxPerDay: settings.proactive.shadowMaxPerDay ?? 300, botName: settings.words?.[0] ?? '小狼' };
+      scoring = { mode: deciderMode, decider: new LogprobDecider(ctx.model, { name: 'deepseek-logprob', timeoutMs: 15000 }), log, policy: () => policy,
+        maxPerDay: settings.proactive.deciderMaxPerDay ?? 300, botName: settings.words?.[0] ?? '小狼' };
     }
-    const proactive = new ProactiveTrigger(settings.proactive, { model: ctx.model, persona, usage: ctx.get('usage'), shadow,
+    const proactive = new ProactiveTrigger(settings.proactive, { model: ctx.model, persona, usage: ctx.get('usage'), scoring,
       history: (message, limit) => ctx.store.records({ session: message.session, before: message.seq + 1, limit }),
       repliesAfter: message => ctx.store.records({ session: message.session, limit: 100 }),
       record: seq => ctx.store.record(seq),

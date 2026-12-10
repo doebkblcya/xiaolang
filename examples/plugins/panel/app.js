@@ -385,8 +385,8 @@ function fillSettings(data, sections = ['model', 'qq', 'trigger']) {
       formValue(form, 'proactiveThinking', values.proactive.thinking ?? 'off');
       formValue(form, 'proactiveGroups', values.proactive.excludedGroupIds.join('\n'));
       for (const name of ['activeSeconds', 'idleSeconds', 'idleMessages', 'historyMessages', 'maxRepliesPerMinute']) formValue(form, name, values.proactive[name]);
-      form.elements.namedItem('proactiveShadow').checked = values.proactive.shadow === true;
-      formValue(form, 'shadowMaxPerDay', values.proactive.shadowMaxPerDay ?? 300);
+      formValue(form, 'proactiveDecider', values.proactive.decider ?? 'veto');
+      formValue(form, 'deciderMaxPerDay', values.proactive.deciderMaxPerDay ?? 300);
       for (const control of form.elements) control.disabled = values.supported === false;
       $('trigger-provider').textContent = values.supported === false ? '使用外部替换插件' : '内置默认插件';
       formMessage(section, values.supported === false ? '使用外部触发配置' : '');
@@ -433,7 +433,7 @@ for (const section of ['model', 'qq', 'trigger']) {
       groupKeywords: form.elements.namedItem('groupKeywords').checked, words: [...new Set(lines(control('words')))],
       proactive: { enabled: form.elements.namedItem('proactiveEnabled').checked, thinking: control('proactiveThinking'), excludedGroupIds: [...new Set(lines(control('proactiveGroups')))],
         ...Object.fromEntries(['activeSeconds', 'idleSeconds', 'idleMessages', 'historyMessages', 'maxRepliesPerMinute'].map(name => [name, Number(control(name))])),
-        shadow: form.elements.namedItem('proactiveShadow').checked, shadowMaxPerDay: Number(control('shadowMaxPerDay')),
+        decider: control('proactiveDecider'), deciderMaxPerDay: Number(control('deciderMaxPerDay')),
         // Policy coefficients have no form yet; keep what is saved.
         ...(settings.trigger?.proactive?.policy ? { policy: settings.trigger.proactive.policy } : {}) } };
     const button = form.querySelector('button[type="submit"]'); button.disabled = true;
@@ -1163,6 +1163,7 @@ function decisionLabel(decision) {
   if (decision.code === 'proactive_judge_failed') return '判断异常';
   if (decision.code === 'proactive_observing') return '等待判断';
   if (decision.code === 'proactive_requeued') return '召唤后重新判断';
+  if (decision.code === 'proactive_vetoed') return '判断模型否决';
   if (decision.code === 'proactive_judge_started') return '判断中';
   return { selected: '被选中回复', unselected: '本批未选中', silent: '无需插话', speak: '本批决定接话' }[decision.state] ?? '已判断';
 }
@@ -1178,7 +1179,7 @@ async function openMessageProcessing(conversation, seq) {
     const meta = element('div', 'detail-meta'); meta.append(element('strong', '', message.name), element('span', '', time(message.time, true)), badge(detail.turn?.state ?? 'no_trigger'));
     root.replaceChildren(meta);
     const direct = records.filter(item => item.entry.code === 'trigger_unmatched' || item.entry.code === 'trigger_matched' && item.entry.reason !== 'proactive').at(-1)?.entry;
-    const decision = records.filter(item => ['proactive_observing', 'proactive_judge_started', 'proactive_decided', 'proactive_skipped', 'proactive_requeued', 'proactive_judge_failed'].includes(item.entry.code)).at(-1)?.entry;
+    const decision = records.filter(item => ['proactive_observing', 'proactive_judge_started', 'proactive_decided', 'proactive_skipped', 'proactive_requeued', 'proactive_vetoed', 'proactive_judge_failed'].includes(item.entry.code)).at(-1)?.entry;
     const facts = element('div', 'message-facts');
     const fact = (label, value) => { facts.append(element('span', 'muted', label), element('span', '', value)); };
     fact('直接触发', detail.turn && detail.turn.reason !== 'proactive' ? reasons[detail.turn.reason] ?? detail.turn.reason : direct?.reason ? reasons[direct.reason] ?? direct.reason : '未保存直接判断记录');

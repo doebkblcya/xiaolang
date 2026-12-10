@@ -200,8 +200,10 @@
           <label class="field">判断参考的最近记录数<input name="historyMessages" type="number" min="5" max="100" required></label>
           <label class="field">每分钟参与上限<input name="maxRepliesPerMinute" type="number" min="1" max="30" required></label>
         </div>
-        <label class="switch-line"><span><strong>影子判断（只记录）</strong><small class="muted">用判断模型给每条候选打分并记录，与现行判断对比；不会因此发言。每条候选约 3 次判断请求，记为“判断模型”用量。</small></span><input name="proactiveShadow" type="checkbox"></label>
-        <label class="field">影子判断每日上限（条候选）<input name="shadowMaxPerDay" type="number" min="0" max="5000" required></label>
+        <div class="form-grid">
+          <label class="field">判断模型复核<select name="proactiveDecider" title="否决：现行判断选中要接的消息，再由判断模型打分，分数不够就不接（2026-12-10 离线评估：误插从 23 条降到 3 条）。只记录：给每条候选打分但不影响发言。判断模型出错或超出每日上限时沿用现行判断。"><option value="veto">否决不该接的（推荐）</option><option value="shadow">只记录，不影响发言</option><option value="off">关闭</option></select></label>
+          <label class="field">判断模型每日上限（条）<input name="deciderMaxPerDay" type="number" min="0" max="5000" required></label>
+        </div>
 
         <div class="form-footer"><p id="trigger-settings-message" role="status" class="muted">保存后应用配置生效。</p><div class="form-actions"><button class="secondary" type="button" data-reload-settings="trigger">重置</button><button class="primary" type="submit">保存</button></div></div>
       </form>

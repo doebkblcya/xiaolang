@@ -32,8 +32,10 @@ test('replying to a known bot receipt triggers immediately, without judging; nes
 
 test('a batch selects non-last and multiple targets, generates once and sends to the original authors with a shared snapshot', async t => {
   const adapter = new FakeAdapter(), cfg = settings();
-  let judgments = 0, generations = 0;
+  let judgments = 0, generations = 0, scored = 0;
   const model = new FakeModel(async messages => {
+    // Without logprobs the decision model cannot score, so the current judgement's picks stand.
+    if (messages[0]?.content?.startsWith('你是判断器')) { scored++; return { role: 'assistant', content: 'A' }; }
     if (messages[0]?.content?.startsWith('你负责判断QQ群聊天')) {
       judgments++;
       const input = { ...JSON.parse(messages[1]!.content!), ...JSON.parse(messages[2]!.content!) };
@@ -55,7 +57,7 @@ test('a batch selects non-last and multiple targets, generates once and sends to
   app.ctx.intake.receive(event('第二件事', 2, 100, 202));
   app.ctx.intake.receive(event('第三条问别人的', 3, 100, 203));
   await app.ctx.chat.idle();
-  assert.equal(judgments, 1); assert.equal(generations, 1);
+  assert.equal(judgments, 1); assert.equal(generations, 1); assert.equal(scored, 2, 'both picks went to the decision model');
   assert.deepEqual(adapter.sent.map(row => [row.message.id, row.message.sender, row.text]), [['1', '201', '第一个回答'], ['2', '202', '第二个回答']]);
   const turns = app.ctx.historyReader.recent(5).items;
   assert.deepEqual(turns.map(turn => [turn.seq, turn.state]), [[2, 'completed'], [1, 'completed']]);
