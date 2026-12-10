@@ -1,10 +1,10 @@
 # Koishi 与 Cordis 底座调研
 
-> 历史调研归档：以下选型、版本、权限与部署状态只代表当时的记录，不作为当前实施计划。当前决定见 [需求记录](../需求记录.md)，实际完成情况见 [实现进度](../实现进度.md)。
+> 历史调研归档：以下选型、版本、权限与部署状态只代表当时的记录，不作为当前实施计划。当前决定见 [需求记录](../需求记录.md)，实际完成情况见 [变更日志](../变更日志.md)。
 
 日期：2026-10-13。范围：官方文档、上游源码与 npm 发布元数据。未安装依赖、构建或运行机器人，未在 NAS 部署；以下结论为静态评估。
 
-状态更新（2026-10-14）：用户已选择 TypeScript＋Cordis 4，自行编写小狼主链路，现有项目作为参考。本文的 Koishi＋ChatLuna 组装建议及版本表保留为历史调查，不代表当前采用。最新功能设计、路线问题和待讨论事项见 [主链路功能与执行流程](../主链路.md)。
+状态更新（2026-10-14）：用户已选择 TypeScript＋Cordis 4，自行编写小狼主链路，现有项目作为参考。本文的 Koishi＋ChatLuna 组装建议及版本表保留为历史调查，不代表当前采用。最新功能设计、路线问题和待讨论事项见 [架构](../架构.md)。
 
 ## 1. 当时的结论与决策状态（历史记录）
 
@@ -178,6 +178,6 @@ npm 元数据直接从官方 registry 读取 `dist-tags`、依赖、`gitHead` �
 - [S9 NapCat 信息接口概览及固定源码来源](NapCat信息接口概览.md)。
 - 参考实现：[AstrBot v4.28.2 工具循环](https://github.com/AstrBotDevs/AstrBot/blob/v4.28.2/astrbot/core/agent/runners/tool_loop_agent_runner.py)、[OneBot 适配器参考基线](https://github.com/koishijs/koishi-plugin-adapter-onebot/blob/058d8488aeef069751b0a84e066d48d1e2298225/src/ws.ts)。只借鉴职责、请求关联和异常处理，不视为可脱离原宿主直接使用。
 
-本节记录设计调研阶段：当时只做只读调查并修改本地 Markdown，未编写代码、安装依赖、运行机器人或操作 NAS。随后用户授权提交、推送并开始本地实现，具体状态见 [实现进度](../实现进度.md)。
+本节记录设计调研阶段：当时只做只读调查并修改本地 Markdown，未编写代码、安装依赖、运行机器人或操作 NAS。随后用户授权提交、推送并开始本地实现，具体状态见 [变更日志](../变更日志.md)。
 
 当前 QQ 接入来源：[腾讯官方 Node.js SDK](https://github.com/tencent-connect/qqbot-nodejs)、[事件订阅文档](https://github.com/tencent-connect/bot-docs/blob/main/docs/develop/api-v2/dev-prepare/interface-framework/event-emit.md)。
