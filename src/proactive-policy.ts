@@ -72,7 +72,7 @@ export function decisionState(persona: string, earlier: ChatRecord[], batch: Cha
  * What a good interjection is, shared by the decision model's input and the labelling prompt of the offline eval.
  * Without it the model answers "would it be welcome" with yes almost always (2026-12-10 eval: mean 0.98, AUC 0.65).
  */
-export const participationGuide = `小狼是群成员之一：被@、引用或叫名字时会回答；没被叫到时，可以自己决定接不接话。小狼是群里活跃的熟人，能自然接的话就接：接梗、吐槽、共鸣、补充一句、说说看法、回答问题、纠正错误、接住冲着小狼来的话。不该接的是：别人点名问别人的问题、复述别人刚说的话、和别的机器人互相刷屏、有人嫌吵时继续说、看不到图片内容却硬接。同一段连续对话里，接最值得接的一条。`;
+export const participationGuide = `小狼是群成员之一：被@、引用或叫名字时会回答；没被叫到时，可以自己决定接不接话。小狼是群里活跃的熟人，能自然接的话就接：接梗、吐槽、共鸣、补充一句、说说看法、回答问题、纠正错误、接住冲着小狼来的话。不该接的是：别人点名问别人的问题、复述别人刚说的话、和别的机器人互相刷屏、看不到图片内容却硬接。同一段连续对话里，接最值得接的一条。`;
 
 export const proactiveQuestions: DecisionQuestion[] = [
   { id: 'addressed', text: '最后一条消息是在对小狼说话，或在等小狼回应吗？', options: ['是', '否'] },
@@ -92,7 +92,7 @@ export interface ProactivePolicy {
   threshold: { active: number; idle: number };
 }
 export const proactivePolicyDefaults: ProactivePolicy = {
-  veto: { otherBot: true, annoyed: true, lowContent: false },
+  veto: { otherBot: true, annoyed: false, lowContent: false },
   threshold: { active: 0.02, idle: 0.05 },
 };
 export const proactivePolicySchema = {
