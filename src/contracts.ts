@@ -133,6 +133,8 @@ export interface Reminders {
 export interface Persona {
   prompt(message: Message): string;
   promptParts?(message: Message): { instructions: string; reference: string };
+  /** This turn's expression references (the group's form statistics and human exemplars); empty when there are none. */
+  prepare?(message: Message, signal: AbortSignal): Promise<string>;
   status(): Record<string, unknown>;
   list(): unknown;
   detail(id: string): unknown;
@@ -162,6 +164,8 @@ export interface Memory {
   planned?(turn: string, plan: { sections: Record<string, { keys: string[]; tokens: number; offered: number; dropped: number }>; used: number; budget: number }): void;
   imageDetails?(message: Pick<Message, 'seq' | 'segments'>): ImageDescription[];
   sourceAllowed?(seq: number): boolean;
+  /** Embeds texts with the memory store's embedding model; fails with `embedding_key_missing` without a key. */
+  embed?(texts: string[], purpose: 'embedding_expression' | 'embedding_index', signal: AbortSignal): Promise<number[][]>;
   imageContext?(message: Message): string;
   prepare(turn: Turn, signal: AbortSignal): Promise<PreparedMemory | undefined>;
   status(): Record<string, unknown>;

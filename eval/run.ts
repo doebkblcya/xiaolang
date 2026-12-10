@@ -5,6 +5,7 @@ import { evalRoot, openEval } from './context.js';
 import type { EvalContext } from './context.js';
 import { deciderSmoke } from './tasks/decider-smoke.js';
 import { segments } from './tasks/segments.js';
+import { expression } from './tasks/expression.js';
 import { memoryImport, memoryLabels, memoryRecall } from './tasks/memory.js';
 import { proactiveCrosscheck, proactiveDecider, proactiveImport, proactiveLabels, proactiveReview } from './tasks/proactive.js';
 
@@ -24,6 +25,7 @@ const tasks: Record<string, (context: EvalContext, args: string[]) => Promise<un
   'memory-labels': memoryLabels,
   'memory-import': memoryImport,
   'memory-recall': memoryRecall,
+  expression,
 };
 
 async function main(): Promise<void> {

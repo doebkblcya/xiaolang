@@ -1,5 +1,6 @@
 import type { DataCleanup } from './data-cleanup.js';
 import { Failure } from './errors.js';
+import { forgetExpression } from './expression.js';
 export const cleanup: DataCleanup = {
   kind: 'persona', erase(db, context) {
     const { seqs, styleIds, exists } = context;
@@ -41,5 +42,7 @@ export const cleanup: DataCleanup = {
       }
     }
     if (exists('persona_suppressed')) for (const seq of seqs) db.prepare('DELETE FROM persona_suppressed WHERE seq=?').run(seq);
+    // Exemplars and form statistics taken from these messages, as a response or as the situation.
+    if (exists('expression_pairs') && seqs.size) forgetExpression(db, seqs);
   },
 };

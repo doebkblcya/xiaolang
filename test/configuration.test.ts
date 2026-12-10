@@ -93,12 +93,13 @@ test('DeepSeek forwards only the parameters effective in the selected thinking m
 });
 
 
-test('legacy plugin settings default to low and panel saves memory/persona thinking levels independently', async t => {
+test('legacy plugin settings default to low, retired persona learning keys are dropped, and panel saves both plugins independently', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'xiaolang-thinking-settings-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const cfg = config(); cfg.database = join(directory, 'chat.sqlite');
   const oldMemory = { ...memoryDefaults }; delete oldMemory.extractionThinking;
-  const oldCharacter = { ...personaDefaults }; delete oldCharacter.learningThinking;
+  // Saved before 2026-12: the retired supplement learning's settings are still in the file.
+  const oldCharacter = { ...personaDefaults, learningThinking: 'low', batchSize: 100, intervalMinutes: 30, maxDailyCalls: 12 } as typeof personaDefaults; delete oldCharacter.exemplarCount;
   cfg.memory = oldMemory; cfg.character = oldCharacter;
   const path = join(directory, 'config.json'); await writeFile(path, JSON.stringify(cfg));
   await writeFile(join(directory, 'settings.json'), JSON.stringify({ version: 1, active: { model: cfg.model, memory: oldMemory, character: oldCharacter, secrets: {} } }));
@@ -107,13 +108,13 @@ test('legacy plugin settings default to low and panel saves memory/persona think
   store.registerPlugin('xiaolang-memory', memorySchema); store.registerPlugin('xiaolang-persona', personaSchema);
   const memory = await store.plugin('xiaolang-memory'), persona = await store.plugin('xiaolang-persona');
   assert.equal((memory.config as Record<string, unknown>).extractionThinking, 'low');
-  assert.equal((persona.config as Record<string, unknown>).learningThinking, 'low');
+  assert.equal((persona.config as Record<string, unknown>).learningThinking, undefined); assert.equal((persona.config as Record<string, unknown>).exemplarCount, 6);
   await store.savePlugin('xiaolang-memory', { revision: memory.revision, config: { ...memory.config as Record<string, unknown>, extractionThinking: 'high', summaryThinking: 'high', imageDescriptionThinking: 'high' } });
   const fresh = await store.plugin('xiaolang-persona');
-  await assert.rejects(store.savePlugin('xiaolang-persona', { revision: fresh.revision, config: { ...fresh.config as Record<string, unknown>, learningThinking: 'invalid' } }), { code: 'invalid_plugin_config' });
-  await store.savePlugin('xiaolang-persona', { revision: fresh.revision, config: { ...fresh.config as Record<string, unknown>, learningThinking: 'off' } });
+  await assert.rejects(store.savePlugin('xiaolang-persona', { revision: fresh.revision, config: { ...fresh.config as Record<string, unknown>, exemplarCount: 99 } }), { code: 'invalid_plugin_config' });
+  await store.savePlugin('xiaolang-persona', { revision: fresh.revision, config: { ...fresh.config as Record<string, unknown>, exemplarCount: 3 } });
   const boot = await ConfigurationStore.load(path, () => {}, () => true, {});
-  assert.equal(boot.config.memory?.extractionThinking, 'high'); assert.equal(boot.config.character?.learningThinking, 'off');
+  assert.equal(boot.config.memory?.extractionThinking, 'high'); assert.equal(boot.config.character?.exemplarCount, 3);
   assert.equal(boot.config.memory?.summaryThinking, 'high'); assert.equal(boot.config.memory?.imageDescriptionThinking, 'high');
   assert.equal(boot.config.model.thinking, false); assert.equal(boot.config.character.anchor, oldCharacter.anchor);
   await boot.confirm(); assert.equal((await boot.view()).pendingRestart, false);

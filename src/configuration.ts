@@ -1,4 +1,4 @@
-import { personaSettings } from './persona-config.js';
+import { legacyPersonaKeys, personaSettings } from './persona-config.js';
 import { readFile, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { dirname, resolve, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -130,6 +130,7 @@ export class ConfigurationStore implements Configuration {
         for (const key of legacyMemoryKeys) delete settings.memory[key];
         if (settings.memory.recallTokens === undefined) settings.memory.recallTokens = memoryDefaults.recallTokens;
       }
+      for (const settings of [raw.active, raw.pending]) if (record(settings) && record(settings.character)) for (const key of legacyPersonaKeys) delete settings.character[key];
       if (raw.active !== undefined) checkSettings(raw.active, base);
       if (raw.pending !== undefined) checkSettings(raw.pending, base);
       return { document: raw as unknown as Document, revision: revision(text) };

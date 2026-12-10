@@ -8,13 +8,39 @@ export function splitText(text: string, limit: number): string[] {
   for (let start = 0; start < characters.length; start += limit) parts.push(characters.slice(start, start + limit).join(''));
   return parts;
 }
+/** Where a person would send another message: after a sentence end or a line break (not periods inside numbers or URLs). */
+const boundary = /[。！？!?\n](?:[”’」』）]*)|\.(?=\s)/;
+/**
+ * Form rules applied before sending (Docs/模块/表达.md): Markdown headings, bullets, bold and inline code are removed,
+ * and a single sentence-final 。 is dropped. Group chat people almost never end a message with 。 (1–3% on 2026-12-10,
+ * against 93–97% for Xiaolang's replies).
+ */
+export function tidyText(text: string): string {
+  return text.split('\n').map(line => line.replace(/^\s*(?:#{1,6}\s+|[-*•]\s+|\d{1,2}(?:[.)]\s+|、))/, '').replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/`([^`\n]+)`/g, '$1'))
+    .join('\n').trim().replace(/(?<!。)。$/, '').trim();
+}
+/** A group reply as separate messages, one per sentence or line, at most `maxParts` (the last one takes the rest). */
+export function sentenceParts(text: string, maxParts: number): string[] {
+  const parts: string[] = [];
+  let rest = text;
+  while (parts.length < maxParts - 1) {
+    const match = boundary.exec(rest);
+    if (!match) break;
+    parts.push(rest.slice(0, match.index + match[0].length)); rest = rest.slice(match.index + match[0].length);
+  }
+  parts.push(rest);
+  // A piece without a single letter or digit (a closing quote or bracket left after the sentence end) stays with the one before.
+  const merged = parts.reduce<string[]>((list, part) => { if (list.length && !/[\p{L}\p{N}]/u.test(part)) list[list.length - 1] += part; else list.push(part); return list; }, []);
+  return merged.map(tidyText).filter(Boolean);
+}
 export const outputSchema = {
   type: 'object', description: '普通输出等待完整回复；流式输出边生成边发送：私聊更新同一条消息，群聊按句发送，最后一条合并余文。',
   required: ['mode'], properties: { mode: { type: 'string', title: '回复方式', enum: ['normal', 'streaming'], default: 'normal',
-    description: '私聊使用 QQ 原生流式；群聊最多发送 5 条，第五条合并剩余内容。保存并应用后生效。' } },
+    description: '私聊使用 QQ 原生流式；群聊最多发送 5 条，第五条合并剩余内容。保存并应用后生效。' },
+  tidy: { type: 'boolean', title: '整理回复格式', default: true, description: '去掉 Markdown 标记和句末句号；群聊回复按句分条发送。' } },
 };
 export class Sender implements Output {
-  constructor(private store: Store, private adapter: Adapter, private limit: number, private report: (entry: Log) => void = () => {}) {}
+  constructor(private store: Store, private adapter: Adapter, private limit: number, private report: (entry: Log) => void = () => {}, private tidy = false) {}
   private emit(entry: Log): void { try { this.report(entry); } catch { /* isolated observer */ } }
   async feedback(turn: Turn, text: string, signal: AbortSignal): Promise<boolean> {
     check(signal);
@@ -68,7 +94,8 @@ export class Sender implements Output {
         throw new Failure(error instanceof Failure ? error.code : 'send_error', unknown);
       }
       if (native) { streamId ??= receipt; platformIds[0] = streamId; visible = content; index++; lastSent = performance.now(); }
-      else { platformIds.push(receipt); visible += content; part++; }
+      // Tidied parts lost their sentence ends; a line break keeps them apart in the history the model reads later.
+      else { platformIds.push(receipt); visible += (this.tidy && visible ? '\n' : '') + content; part++; }
       try { this.store.saveReceipt?.(turn.id, sendPart, metadata); this.store.confirmSend(turn, sendPart, receipt, visible, [{ role: 'assistant', content: visible }], platformIds); }
       catch { throw new Failure('send_persistence_failed', true); }
       this.emit({ ...details, code: 'send_confirmed', durationMs: elapsed(started), receipt });
@@ -85,14 +112,15 @@ export class Sender implements Output {
         }
         while (part < maxParts - 1) {
           // Periods in numbers and URLs are kept; Chinese sentence endings and newlines flush immediately.
-          const boundary = /[。！？!?\n](?:[”’」』）]*)|\.(?=\s)/.exec(pending);
-          const count = boundary ? Array.from(pending.slice(0, boundary.index + boundary[0].length)).length : Infinity;
+          const match = boundary.exec(pending);
+          const count = match ? Array.from(pending.slice(0, match.index + match[0].length)).length : Infinity;
           const chars = Array.from(pending);
           if (count === Infinity && chars.length < limit) break;
           const length = Math.min(count, limit), chunk = chars.slice(0, length).join('');
           pending = chars.slice(length).join('');
-          if (chunk.trim()) await transmit(chunk);
-          else visible += chunk;
+          const shaped = this.tidy ? tidyText(chunk) : chunk;
+          if (shaped.trim()) await transmit(shaped);
+          else if (!this.tidy) visible += chunk;
         }
       },
       finish: async protocol => {
@@ -101,7 +129,7 @@ export class Sender implements Output {
         this.store.draft(turn.id, text, protocol);
         if (native) await transmit(text, true);
         else if (pending.trim()) {
-          const remaining = splitText(pending, limit);
+          const remaining = splitText(this.tidy ? tidyText(pending) : pending, limit);
           if (remaining.length > maxParts - part) {
             // Tell the user explicitly instead of silently losing text or issuing a sixth reply.
             const note = '（回复过长，受 QQ 回复次数限制，剩余内容未发送。）';
@@ -121,8 +149,13 @@ export class Sender implements Output {
     check(signal);
     if (!text.trim()) throw new Failure('empty_reply');
     if (turn.message.platform !== this.adapter.platform || turn.message.account !== this.adapter.account) throw new Failure('adapter_target_mismatch');
-    const parts = splitText(text, Math.min(this.limit, this.adapter.capabilities.maxTextChars));
-    if (parts.length > (this.adapter.replyLimits?.(turn.message).parts ?? this.adapter.capabilities.maxReplyParts ?? Infinity)) throw new Failure('qq_reply_part_limit');
+    const maxParts = this.adapter.replyLimits?.(turn.message).parts ?? this.adapter.capabilities.maxReplyParts ?? Infinity;
+    const pieces = !this.tidy ? [text] : turn.message.group ? sentenceParts(text, Math.min(maxParts, 5)) : [tidyText(text)];
+    // `starts`: parts that begin a new sentence piece and are joined to the previous one with a line break in history.
+    const split = pieces.map(piece => splitText(piece, Math.min(this.limit, this.adapter.capabilities.maxTextChars)));
+    const parts = split.flat(), starts = new Set(split.flatMap((_, index) => index ? [split.slice(0, index).flat().length] : []));
+    if (!parts.length) throw new Failure('empty_reply');
+    if (parts.length > maxParts) throw new Failure('qq_reply_part_limit');
     this.store.draft(turn.id, text, protocol);
     this.store.prepareSend(turn.id, parts);
     const platformIds: string[] = [];
@@ -148,7 +181,7 @@ export class Sender implements Output {
       platformIds.push(platformId);
       this.emit({ ...details, code: 'send_confirmed', durationMs: elapsed(started), receipt: platformId });
       // Only confirmed text enters future chat context; a failed draft never does.
-      const visible = parts.slice(0, part + 1).join('');
+      const visible = parts.slice(0, part + 1).map((content, index) => (starts.has(index) ? '\n' : '') + content).join('');
       const visibleProtocol = structuredClone(protocol);
       visibleProtocol[visibleProtocol.length - 1] = { ...visibleProtocol[visibleProtocol.length - 1]!, content: visible };
       try {

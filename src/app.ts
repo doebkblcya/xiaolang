@@ -100,7 +100,7 @@ export const toolsPlugin: Plugin.Object<Config> & { panel: import('./panel.js').
   },
 };
 export const outputPlugin: Plugin.Object<Config> = {
-  name: 'xiaolang-output', inject: ['store', 'adapter'], apply(ctx, config) { ctx.get('configuration')?.registerPlugin('xiaolang-output', outputSchema); ctx.provide('output', new Sender(ctx.store, ctx.adapter, config.limits.replyChars, entry => emitLog(ctx, entry))); },
+  name: 'xiaolang-output', inject: ['store', 'adapter'], apply(ctx, config) { ctx.get('configuration')?.registerPlugin('xiaolang-output', outputSchema); ctx.provide('output', new Sender(ctx.store, ctx.adapter, config.limits.replyChars, entry => emitLog(ctx, entry), config.output?.tidy ?? true)); },
 };
 export interface AppOptions {
   apiKey?: string;
@@ -113,7 +113,6 @@ export interface AppOptions {
   configuration?: Configuration;
   embeddingKey?: string;
   memoryModel?: Model;
-  personaModel?: Model;
   embeddings?: Embeddings;
   reranker?: Reranker;
   imageFetch?: typeof fetch;

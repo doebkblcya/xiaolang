@@ -9,7 +9,7 @@ export const builtinTitles: Record<string, string> = {
 };
 export const externalTitles: Record<string, string> = {
   'xiaolang-adapter': 'QQ 官方接入', 'xiaolang-deepseek': 'DeepSeek 模型', 'xiaolang-trigger': '消息触发',
-  'xiaolang-memory': '聊天与记忆', 'xiaolang-persona': '人设与学习', 'xiaolang-web': '网页搜索与阅读',
+  'xiaolang-memory': '聊天与记忆', 'xiaolang-persona': '人设与表达', 'xiaolang-web': '网页搜索与阅读',
   'xiaolang-mcp': 'MCP 接入', 'xiaolang-skills': 'Skills 接入', 'xiaolang-reminders': '定时提醒',
   'xiaolang-clock': '查询时间工具', 'xiaolang-basic-tools': '基础计算工具', panel: '管理面板',
 };

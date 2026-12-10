@@ -131,6 +131,11 @@ export class ChatMemory implements Memory {
     this.repository.close();
   }
   sourceAllowed(seq: number): boolean { return !this.repository.suppressed(seq); }
+  /** The memory store's embedding model, shared with other plugins (expression exemplars). */
+  async embed(texts: string[], purpose: 'embedding_expression' | 'embedding_index', signal: AbortSignal): Promise<number[][]> {
+    if (!this.embedder) throw new Failure('embedding_key_missing');
+    return withUsage(this.ctx.get('usage'), purpose, {}, () => this.embedder!.embed(texts, signal));
+  }
   status(): Record<string, unknown> {
     return { enabled: this.settings.enabled, ...this.repository.counts(), processing: !!this.working,
       processedThrough: Number(this.repository.meta('cursor') || 0), lastProcessed: this.lastProcessed ?? null,

@@ -103,7 +103,9 @@ async function runTurn(ctx: Context, config: Config, turn: Turn, signal: AbortSi
   const tools = ctx.tools.schemas(turn.message).filter(tool => !publicReads || publicReads.has(tool.function.name));
   const allowedTools = new Set(tools.map(tool => tool.function.name));
   const memoryService = ctx.get('memory');
-  const memory = await memoryService?.prepare(turn, signal);
+  const persona = ctx.get('persona');
+  // Expression references never hold up a reply: they have their own short timeout and fail to nothing.
+  const [memory, expression] = await Promise.all([memoryService?.prepare(turn, signal), persona?.prepare?.(turn.message, signal).catch(() => { check(signal); return ''; })]);
   const measure = (value: unknown) => contextSize(value, config.limits);
   const budget = inputBudget(config);
   const following = turn.plan ? ctx.store.records({ session: turn.message.session, after: turn.message.seq, before: turn.plan.through + 1, limit: 500 }) : [];
@@ -111,7 +113,7 @@ async function runTurn(ctx: Context, config: Config, turn: Turn, signal: AbortSi
   const format = turns.length > 1 ? '\n本轮选中了多条消息。最终只返回JSON对象 {"replies":[{"seq":目标消息编号,"text":"对该消息的正式回复"}]}，每个选中目标恰好一条，不合并不同目标，不输出Markdown；需要工具时仍可先调用只读工具。' : '';
   const selection = turn.plan ? JSON.stringify({ selected: turn.plan.replies, contextThrough: turn.plan.through }) : '';
   const afterContext = following.map(row => `[seq ${row.seq}] ${row.text}${row.direction === 'in' ? ctx.get('memory')?.imageContext?.(row.message) ?? '' : ''}`).join('\n');
-  const persona = ctx.get('persona'), personaParts = persona?.promptParts?.(turn.message);
+  const personaParts = persona?.promptParts?.(turn.message);
   // Only text that is identical for every turn goes into the system prompt; turn-type instructions travel with the
   // current message so proactive and summoned turns share one cached prefix.
   const instructions = [personaParts?.instructions ?? persona?.prompt(turn.message) ?? config.persona,
@@ -120,7 +122,7 @@ async function runTurn(ctx: Context, config: Config, turn: Turn, signal: AbortSi
   const { messages, plan } = assemble(turn.message, {
     instructions, stable: personaParts?.reference, segments: memory?.segments,
     history: memory?.history ?? ctx.store.history(turn.message, config.limits.history), historySeqs: memory?.historySeqs, recall: memory?.recall,
-    references: [selection ? `[本轮选中目标与选择理由，理由仅作参考]\n${selection}` : '', afterContext ? `[目标消息之后、截至判断快照的聊天参考]\n${afterContext}` : ''].filter(Boolean).join('\n\n'),
+    references: [selection ? `[本轮选中目标与选择理由，理由仅作参考]\n${selection}` : '', afterContext ? `[目标消息之后、截至判断快照的聊天参考]\n${afterContext}` : '', expression ?? ''].filter(Boolean).join('\n\n'),
     current: [turnRules ? `[本轮规则]\n${turnRules}` : '', memory?.parts?.current].filter(Boolean).join('\n\n'),
     minimumHistory: segmentPolicy.minimumHistory, recallTokens: config.memory?.recallTokens ?? memoryDefaults.recallTokens,
   }, budget, measure(tools), measure, memory?.images);

@@ -7,7 +7,7 @@ import { code, Failure } from './errors.js';
 import { estimateCost, pricing, pricePeriod } from './usage-pricing.js';
 
 export const usagePurposes = ['chat', 'proactive', 'memory_extract', 'memory_summary', 'persona_learn', 'image_description', 'image_inspect',
-  'embedding_recall', 'embedding_index', 'embedding_test', 'web_search', 'web_fetch', 'decision', 'rerank', 'eval', 'other'] as const;
+  'embedding_recall', 'embedding_index', 'embedding_test', 'embedding_expression', 'web_search', 'web_fetch', 'decision', 'rerank', 'eval', 'other'] as const;
 export type UsagePurpose = typeof usagePurposes[number];
 export interface UsageContext { turn?: string; step?: number; scope?: 'private' | 'group'; compaction?: string; /** Proactive judgement batch. */ batch?: string }
 interface Scope extends UsageContext { purpose: UsagePurpose; meter: UsageMeter }

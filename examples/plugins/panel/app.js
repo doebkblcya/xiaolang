@@ -1,14 +1,14 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const usageNames = { chat: '聊天回复', proactive: '插话判断', memory_extract: '记忆提炼', memory_summary: '聊天摘要', persona_learn: '表达学习',
-  image_description: '图片描述', image_inspect: '重看图片', embedding_recall: '向量检索', embedding_index: '记忆向量入库', embedding_test: '向量连接测试', decision: '判断模型', rerank: '记忆重排序',
+const usageNames = { chat: '聊天回复', proactive: '插话判断', memory_extract: '记忆提炼', memory_summary: '聊天摘要', persona_learn: '表达学习（已停用）',
+  image_description: '图片描述', image_inspect: '重看图片', embedding_recall: '向量检索', embedding_index: '记忆向量入库', embedding_test: '向量连接测试', embedding_expression: '表达示例检索', decision: '判断模型', rerank: '记忆重排序',
   web_search: '网页搜索', web_fetch: '网页阅读', other: '其他调用' };
 const words = { connected: '已连接', disconnected: '已断开', starting: '启动中', ready: '已就绪', stopping: '停止中', failed: '失败', error: '连接异常',
   completed: '已完成', queued: '等待处理', running: '处理中', sending: '发送中', unknown: '结果未知', expired: '已过期', cancelled: '已取消',
   no_trigger: '未触发回复', active: '已启用', disabled: '已停用', pending: '等待激活', scheduled: '等待到点', sent: '已确认发送', succeeded: '已成功', private: '私聊', mention: '@机器人', keyword: '触发词' };
 words.connecting = '连接中';
 const reasons = { private: '私聊默认回复', mention: '@机器人', keyword: '命中触发词', no_trigger: '未触发回复', duplicate: '重复消息', own_message: '机器人自身消息', group_not_allowed: '群不在白名单', chat_disabled: '聊天已停用', invalid_message: '格式无效', account_mismatch: '账号不匹配' };
-const viewTitles = { overview: '主页', chats: '聊天记录', logs: '过程日志', usage: '模型用量', 'model-settings': '回复模型', 'qq-settings': 'QQ 接入', memories: '聊天与记忆', persona: '人设与学习', tooling: '工具与行动', reminders: '定时提醒', plugins: '插件' };
+const viewTitles = { overview: '主页', chats: '聊天记录', logs: '过程日志', usage: '模型用量', 'model-settings': '回复模型', 'qq-settings': 'QQ 接入', memories: '聊天与记忆', persona: '人设与表达', tooling: '工具与行动', reminders: '定时提醒', plugins: '插件' };
 Object.assign(reasons, { proactive_superseded: '已被明确召唤覆盖或目标消息过时', quote: '引用回复小狼', proactive: '主动插话', no_trigger: '未命中直接触发条件' });
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
@@ -320,8 +320,7 @@ const settingsErrors = {
   model_empty_response: '模型未返回有效内容。', model_invalid_json: '模型返回格式异常。', model_http_429: '模型请求过于频繁。', cancelled: '处理已中断。',
   data_busy: '小狼正在处理消息或发送提醒，请稍后再删。', message_not_found: '这条消息已经不存在，请刷新。', invalid_delete_request: '删除请求无效，请刷新后重试。',
   conversation_conflict: '会话备注已被修改，请关闭窗口重新编辑。', invalid_conversation_request: '备注最多 80 字，不能包含换行。', conversation_not_found: '会话已不存在，请刷新列表。',
-  persona_rate_limited: '已达到学习冷却时间或每日上限。', persona_not_enough_messages: '本批用户消息不足，继续聊天后再学习。', persona_catalog_full: '表达习惯已达上限，后续只更新已有习惯。', persona_busy: '正在学习，请稍后刷新。', invalid_persona_result: '本次学习结果未通过检查，原补充保持不变。',
-  persona_conflict: '学习补充已有新版本，草稿已保留；请刷新并核对后重试。', invalid_persona_request: '学习补充格式不正确或超过长度上限。', persona_not_found: '找不到这份学习补充。', persona_disabled: '后台学习尚未开启。',
+  invalid_persona_request: '请求格式不正确。', persona_not_found: '找不到这条示例，可能已随聊天记录删除。', persona_disabled: '从群聊学习表达尚未开启。',
   reminder_not_found: '这条提醒已不存在，请刷新列表。', invalid_reminder_request: '提醒参数不正确。', reminders_unavailable: '定时提醒服务暂时不可用。',
   memory_conflict: '记忆已更新，请关闭详情重新读取后再修改。', invalid_memory_request: '记忆字段填写不正确，请检查内容、用户ID或有效期。', memory_not_found: '这条记忆已不存在。', memory_disabled: '记忆功能尚未启用，请先在插件配置中开启并应用。', embedding_key_missing: '尚未配置百炼 API Key。', embedding_http_401: '百炼鉴权失败，请检查 API Key 和业务空间地址。', embedding_http_403: '百炼未授权此模型，请检查模型权限和地址。', embedding_http_404: '百炼地址或模型标识不正确。', embedding_network: '向量服务暂时无法连接或请求超时。', rerank_timeout: '记忆重排序超时，本轮只召回强匹配。', rerank_network: '记忆重排序服务暂时无法连接。', rerank_http_401: '百炼重排序鉴权失败，请检查 API Key。', rerank_http_403: '百炼未授权重排序模型，请检查模型权限。', rerank_http_404: '重排序地址或模型标识不正确。', rerank_invalid_response: '重排序返回格式不正确。', memory_batch_skipped: '有一批聊天连续 3 次整理失败，已跳过。', settings_conflict: '配置已被其他页面修改，请重新读取后再保存。', settings_busy: '配置正在保存或应用，请稍后重试。',
   chat_busy: '小狼正在处理消息，请等回复结束后再应用。已保存的配置不会丢失。', no_pending_settings: '没有需要应用的新配置。',
@@ -503,7 +502,7 @@ function renderPlugin(detail) {
       input = element('select');
       if (!required) { const option = element('option', '', '默认'); option.value = ''; input.append(option); }
       const labels = detail.id === 'xiaolang-output' ? { normal: '普通输出', streaming: '流式输出' }
-        : (detail.id === 'xiaolang-memory' && name.endsWith('Thinking')) || (detail.id === 'xiaolang-persona' && name === 'learningThinking') ? { off: '关闭思考', low: '低 · low', high: '高 · high', max: '最高 · max' } : {};
+        : (detail.id === 'xiaolang-memory' && name.endsWith('Thinking')) ? { off: '关闭思考', low: '低 · low', high: '高 · high', max: '最高 · max' } : {};
       for (const item of definition.enum) { const option = element('option', '', labels[item] ?? String(item)); option.value = String(item); input.append(option); }
     } else if (multiline) { input = element('textarea'); input.rows = definition.type === 'array' ? 3 : 7; }
     else { input = element('input'); input.type = toggle ? 'checkbox' : definition.writeOnly ? 'password' : ['number', 'integer'].includes(definition.type) ? 'number' : 'text'; }
@@ -922,72 +921,44 @@ personaPromptForm.addEventListener('submit', async event => {
   finally { personaPromptBusy = false; $('persona-prompt-fields').disabled = false; syncPersonaPrompt(); }
 });
 
-let supplementData, supplementDirty = false, supplementBusy = false, supplementLoading = false;
-const supplementForm = $('persona-supplement-form');
-function syncSupplement() {
-  supplementDirty = !!supplementData && (supplementForm.elements.text.value !== supplementData.text || supplementForm.elements.enabled.checked !== supplementData.enabled);
-  $('persona-supplement-save').disabled = supplementBusy || !supplementData || !supplementDirty;
-  $('persona-supplement-reset').hidden = !supplementDirty;
-  $('persona-supplement-reset').disabled = supplementBusy;
-}
-function fillSupplement(document) {
-  supplementData = document; supplementForm.elements.text.value = document.text; supplementForm.elements.enabled.checked = document.enabled;
-  $('persona-supplement-fields').disabled = false; syncSupplement();
-}
+let personaLoading = false;
 async function refreshPersona() {
-  if (supplementLoading) return; supplementLoading = true;
+  if (personaLoading) return; personaLoading = true;
   try {
-    const data = await get('/api/persona'), state = data.status;
-    $('persona-status').textContent = `${state.enabled ? '学习已开启' : '学习已关闭'} · 今日 ${state.dailyCalls}/${state.maxDailyCalls} 次${state.processing ? ' · 正在学习' : ''}${state.chars ? ` · 版本 ${state.version}` : ''}${state.chars && !state.available ? ' · 当前补充未启用或来源不可用' : ''}`;
+    const query = $('persona-search').value.trim();
+    const data = await get('/api/persona' + (query ? `?q=${encodeURIComponent(query)}` : '')), state = data.status;
+    $('persona-status').textContent = state.enabled
+      ? `示例 ${state.pairs} 对，已建向量 ${state.embedded} 对${state.blocked ? `，屏蔽 ${state.blocked} 对` : ''} · 每次回复参考 ${state.exemplarCount} 对${state.processing ? ' · 正在整理' : state.lastRun ? ` · 上次整理 ${time(state.lastRun)}` : ''}`
+      : '从群聊学习表达已关闭，回复不带示例和统计。';
     statusError('persona-status', [state.error]);
-    if (!supplementDirty && !supplementBusy) fillSupplement(data.document);
-  } catch { $('persona-status').textContent = '暂时无法读取学习补充。'; }
-  finally { supplementLoading = false; }
+    $('persona-groups').replaceChildren(...data.groups.map(group => {
+      const box = element('div', 'expression-group'); box.append(element('strong', '', group.name),
+        element('span', '', `最近 ${group.messages} 条群友消息：中位数 ${group.median} 字，四分之三不超过 ${group.p75} 字；句号结尾 ${group.periodRate}%，带逗号 ${group.commaRate}%`));
+      return box;
+    }));
+    $('persona-pairs').replaceChildren(...data.pairs.map(pair => {
+      const row = element('div', `expression-pair${pair.blocked ? ' blocked' : ''}`), text = element('div');
+      text.append(element('p', '', `「${pair.context}」→「${pair.reply}」`), element('p', 'muted', `${pair.sessionName} · ${time(pair.time, true)}`));
+      const button = element('button', 'link', pair.blocked ? '恢复' : '屏蔽'); button.type = 'button';
+      button.addEventListener('click', async () => {
+        button.disabled = true;
+        try { if (!settings) await loadSettings(); await settingsRequest('/api/persona/mutate', { action: pair.blocked ? 'unblock' : 'block', seq: pair.seq }); await refreshPersona(); }
+        catch (error) { $('persona-message').textContent = error.message; button.disabled = false; }
+      });
+      row.append(text, button); return row;
+    }));
+  } catch { $('persona-status').textContent = '暂时无法读取表达示例。'; }
+  finally { personaLoading = false; }
 }
-supplementForm.addEventListener('input', () => { syncSupplement(); $('persona-supplement-message').textContent = supplementDirty ? '有未保存的修改' : ''; });
-$('persona-supplement-reset').addEventListener('click', () => { if (supplementData) fillSupplement(supplementData); $('persona-supplement-message').textContent = ''; refreshPersona(); });
-supplementForm.addEventListener('submit', async event => {
-  event.preventDefault(); if (!supplementData || supplementBusy || !supplementDirty) return;
-  supplementBusy = true; syncSupplement(); $('persona-supplement-fields').disabled = true;
-  try {
-    if (!settings) await loadSettings();
-    const result = await settingsRequest('/api/persona/mutate', { action: 'update', version: supplementData.version, text: supplementForm.elements.text.value, enabled: supplementForm.elements.enabled.checked });
-    fillSupplement(result); $('persona-supplement-message').textContent = '已保存';
-  } catch (error) { $('persona-supplement-message').textContent = error.message; }
-  finally { supplementBusy = false; $('persona-supplement-fields').disabled = false; syncSupplement(); }
-});
 $('persona-config').addEventListener('click', () => { const owner = personaOwner(); if (owner) openPlugin(owner); });
-$('persona-refresh').addEventListener('click', () => { refreshPersona(); loadPersonaPrompt(); if ($('persona-version-details').open) loadSupplementVersions(); });
+$('persona-refresh').addEventListener('click', () => { refreshPersona(); loadPersonaPrompt(); });
+$('persona-search').addEventListener('keydown', event => { if (event.key === 'Enter') refreshPersona(); });
 $('persona-learn').addEventListener('click', async event => {
   event.target.disabled = true;
-  try { if (!settings) await loadSettings(); await settingsRequest('/api/persona/learn', {}); $('persona-supplement-message').textContent = '已提交学习'; refreshPersona(); }
-  catch (error) { $('persona-supplement-message').textContent = error.message; }
+  try { if (!settings) await loadSettings(); await settingsRequest('/api/persona/learn', {}); $('persona-message').textContent = '已开始整理'; setTimeout(refreshPersona, 1500); }
+  catch (error) { $('persona-message').textContent = error.message; }
   finally { event.target.disabled = false; }
 });
-async function loadSupplementVersions() {
-  try {
-    const data = await get('/api/persona/supplement'); $('persona-versions').replaceChildren();
-    if (!supplementDirty) $('persona-supplement-message').textContent = '';
-    for (const version of data.versions) {
-      const box = element('div', 'detail-section');
-      box.append(element('p', 'muted', `版本 ${version.version}${version.updated ? ` · ${time(version.updated, true)}` : ''}`), element('p', 'persona-version-text', version.text || '空白补充'));
-      if (version.version !== data.version) {
-        const button = element('button', 'link', '恢复此版本'); button.type = 'button';
-        button.addEventListener('click', async () => {
-          if (supplementDirty) { $('persona-supplement-message').textContent = '请先保存或还原当前草稿'; return; }
-          button.disabled = true; supplementBusy = true; $('persona-supplement-fields').disabled = true; syncSupplement();
-          try {
-            if (!settings) await loadSettings();
-            const result = await settingsRequest('/api/persona/mutate', { action: 'rollback', version: data.version, targetVersion: version.version });
-            fillSupplement(result); $('persona-supplement-message').textContent = '已恢复'; await refreshPersona(); await loadSupplementVersions();
-          } catch (error) { $('persona-supplement-message').textContent = error.message; }
-          finally { button.disabled = false; supplementBusy = false; $('persona-supplement-fields').disabled = false; syncSupplement(); }
-        }); box.append(button);
-      } $('persona-versions').append(box);
-    }
-  } catch (error) { $('persona-supplement-message').textContent = error.message; $('persona-versions').replaceChildren(element('p', 'muted', '历史版本暂时无法读取')); }
-}
-$('persona-version-details').addEventListener('toggle', () => { if ($('persona-version-details').open) loadSupplementVersions(); });
 
 let conversationItems = [], currentConversation, conversationNext, conversationRows = [], messageNext;
 let timelineLoading;

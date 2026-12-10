@@ -377,7 +377,7 @@ dialog::backdrop{background:#54402e44;backdrop-filter:blur(5px)}.dialog-head{dis
 .status-error.technical-details{margin:8px 0 16px;font-size:12px}
 .status-error code{display:block;margin-top:7px;color:var(--muted);overflow-wrap:anywhere;white-space:pre-wrap}
 
-.persona-version-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8}#persona-supplement-form textarea{min-height:280px}#persona-versions:empty::after{content:"暂无历史版本";color:var(--muted)}
+.expression-groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin:6px 0 18px}.expression-group{border:1px solid var(--line);border-radius:var(--radius-control);padding:12px 14px;font-size:13px;line-height:1.7}.expression-group strong{display:block;font-size:14px;margin-bottom:4px}.expression-pairs{display:grid;gap:8px;margin-top:14px}.expression-pair{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;border-bottom:1px solid var(--line);padding:9px 0;font-size:13px;line-height:1.7}.expression-pair p{margin:0;overflow-wrap:anywhere}.expression-pair .muted{font-size:12px}.expression-pair.blocked p:first-child{text-decoration:line-through;color:var(--muted)}.expression-pairs:empty::after{content:"没有找到示例";color:var(--muted);font-size:13px}
 
 .usage-filters input[type=date]{width:155px;min-height:40px}#usage-cost{overflow-wrap:anywhere}.usage-spend>span:first-child{line-height:1.6}
 

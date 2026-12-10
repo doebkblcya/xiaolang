@@ -1,4 +1,4 @@
-import { personaProperties, personaSettings } from './persona-config.js';
+import { migratePersonaConfig, personaProperties, personaSettings } from './persona-config.js';
 import type { PersonaConfig } from './persona-config.js';
 import { readFile } from 'node:fs/promises';
 import { Ajv } from 'ajv';
@@ -33,7 +33,7 @@ export interface Config {
   groupIds: string[];
   chatEnabled: boolean;
   trigger?: { privateReply: boolean; groupMention: boolean; groupReply?: boolean; groupKeywords: boolean; words: string[]; proactive?: ProactiveSettings };
-  output?: { mode: 'normal' | 'streaming' };
+  output?: { mode: 'normal' | 'streaming'; tidy?: boolean };
   memory?: MemoryConfig;
   tooling?: ToolingConfig;
   failureFeedback?: { enabled: boolean };
@@ -52,7 +52,7 @@ const schema = {
   properties: {
     adapter: { type: 'object', additionalProperties: false, required: ['module'], properties: { module: text, config: { type: 'object' } } },
     database: text, persona: text,
-    character: { type: 'object', additionalProperties: false, required: Object.keys(personaProperties).filter(key => !['learningThinking', 'excludedUserIds'].includes(key)), properties: personaProperties },
+    character: { type: 'object', additionalProperties: false, required: ['anchor', 'replyStyle', 'learningEnabled'], properties: personaProperties },
     triggerWords: { type: 'array', maxItems: 100, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 100 } },
     groupIds: { type: 'array', maxItems: 1000, uniqueItems: true, items: identifier }, chatEnabled: { type: 'boolean' },
     trigger: { type: 'object', additionalProperties: false, required: ['privateReply', 'groupMention', 'groupKeywords', 'words'], properties: {
@@ -60,7 +60,7 @@ const schema = {
       words: { type: 'array', maxItems: 100, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 100 } },
       proactive: proactiveSchema,
     } },
-    output: { type: 'object', additionalProperties: false, required: ['mode'], properties: { mode: { enum: ['normal', 'streaming'] } } },
+    output: { type: 'object', additionalProperties: false, required: ['mode'], properties: { mode: { enum: ['normal', 'streaming'] }, tidy: { type: 'boolean' } } },
     memory: { type: 'object', additionalProperties: false, required: Object.keys(memoryProperties).filter(key => !key.endsWith('Thinking') && !optionalMemoryKeys.has(key)), properties: memoryProperties },
     tooling: { type: 'object', additionalProperties: false, required: Object.keys(toolingSchemas), properties: toolingSchemas },
     failureFeedback: { type: 'object', additionalProperties: false, required: ['enabled'], properties: { enabled: { type: 'boolean' } } },
@@ -100,6 +100,7 @@ const schema = {
 const validate = new Ajv().compile<Config>(schema);
 export function validateConfig(raw: unknown): Config {
   raw = migrateProactiveConfig(raw);
+  if (raw && typeof raw === 'object' && 'character' in raw) (raw as Record<string, unknown>).character = migratePersonaConfig((raw as Record<string, unknown>).character);
   if (!validate(raw)) throw new Failure('invalid_config');
   let baseUrl: URL;
   try { baseUrl = new URL(raw.model.baseUrl); }

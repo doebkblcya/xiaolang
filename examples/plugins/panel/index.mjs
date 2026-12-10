@@ -152,7 +152,7 @@ export function createHandler(runtime, configuration, options = {}) {
       if (personaRoute) {
         if (!options.persona) return send(503, { error: 'persona_unavailable' });
         if (['learn', 'mutate'].includes(personaRoute[1])) return send(405, { error: 'method_not_allowed' });
-        return send(200, personaRoute[1] ? options.persona.detail(personaRoute[1]) : options.persona.list());
+        return send(200, personaRoute[1] ? options.persona.detail(personaRoute[1]) : options.persona.list((url.searchParams.get('q') ?? '').slice(0, 100)));
       }
       if (url.pathname === '/api/reminders') return options.reminders ? send(200, options.reminders.list()) : send(503, { error: 'reminders_unavailable' });
       const reminderDetail = /^\/api\/reminders\/([a-f0-9-]{36})$/i.exec(url.pathname);

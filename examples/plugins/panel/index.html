@@ -114,16 +114,14 @@
         </fieldset>
         <div class="form-footer"><p id="persona-prompt-message" class="muted" role="status">正在读取…</p><div class="form-actions"><button id="persona-prompt-reset" class="link" type="button" hidden>还原</button><button id="persona-prompt-save" class="primary" type="submit" disabled>保存</button></div></div>
       </form>
-      <form id="persona-supplement-form" class="panel settings-form persona-prompt">
-        <div class="panel-title"><h2>学习补充</h2><div class="form-actions"><button id="persona-learn" class="link" type="button">学习一次</button><button id="persona-config" class="link" type="button">配置</button></div></div>
+      <article id="persona-expression" class="panel persona-prompt">
+        <div class="panel-title"><h2>表达示例</h2><div class="form-actions"><button id="persona-learn" class="link" type="button">立即整理</button><button id="persona-config" class="link" type="button">配置</button></div></div>
         <p id="persona-status" class="muted" role="status">正在读取…</p>
-        <fieldset id="persona-supplement-fields" disabled>
-          <label class="field"><span class="sr-only">学习补充文本</span><textarea name="text" rows="12" maxlength="6000" spellcheck="false" placeholder="自学习将在这里逐步完善小狼的表达。"></textarea></label>
-          <label class="filter"><input name="enabled" type="checkbox">回复时参考</label>
-        </fieldset>
-        <div class="form-footer"><p id="persona-supplement-message" class="muted" role="status"></p><div class="form-actions"><button id="persona-refresh" class="link" type="button">刷新</button><button id="persona-supplement-reset" class="link" type="button" hidden>还原</button><button id="persona-supplement-save" class="primary" type="submit" disabled>保存</button></div></div>
-        <details id="persona-version-details" class="persona-fixed-style"><summary>历史版本</summary><div id="persona-versions"></div></details>
-      </form>
+        <div id="persona-groups" class="expression-groups"></div>
+        <div class="log-toolbar"><input id="persona-search" type="search" placeholder="搜索示例原文" aria-label="搜索示例"><button id="persona-refresh" class="secondary" type="button">查询</button></div>
+        <div id="persona-pairs" class="expression-pairs"></div>
+        <p id="persona-message" class="muted" role="status"></p>
+      </article>
     </section>
     <section id="tooling" class="view" hidden>
       <div class="tooling-header"><div class="tooling-tabs" role="group" aria-label="工具视图"><button type="button" data-tool-tab="catalog" aria-pressed="true">工具目录 <span id="tool-count" class="count">—</span></button><button type="button" data-tool-tab="activity" aria-pressed="false">执行记录</button></div><div class="form-actions"><button id="tool-access" class="link" type="button" hidden>管理员设置</button><button id="tool-refresh" class="secondary" type="button">刷新</button></div></div>

@@ -22,7 +22,8 @@ const labels: Record<string, string> = {
   proactive_score_failed: '判断模型打分失败', proactive_score_capped: '判断模型已达每日上限', proactive_outcome: '插话后的反应', proactive_judge_failed: '接话判断失败，保持沉默',
 };
 Object.assign(labels, { reminder_created: '已创建提醒', reminder_cancelled: '已取消提醒', reminder_queued: '提醒等待发送', reminder_send_started: '开始发送提醒', reminder_sent: '提醒已确认发送', reminder_failed: '提醒发送失败', reminder_unknown: '提醒发送结果未知', reminder_scheduler_failed: '提醒调度异常', reminder_history_failed: '提醒已发出，聊天记录写入失败' });
-Object.assign(labels, { persona_learning_started: '开始学习聊天表达', persona_learning_completed: '表达学习完成', persona_learning_failed: '表达学习未完成' });
+Object.assign(labels, { persona_learning_started: '开始学习聊天表达', persona_learning_completed: '表达学习完成', persona_learning_failed: '表达学习未完成',
+  expression_used: '带上表达参考', expression_unavailable: '表达示例暂不可用，只带统计', expression_indexed: '整理表达示例', expression_index_failed: '表达示例整理未完成' });
 const reasons: Record<string, string> = {
   private: '私聊默认回复', mention: '@机器人', keyword: '命中触发词', proactive: '主动插话', no_trigger: '未命中直接触发条件',
   duplicate: '重复消息', own_message: '机器人自身消息', group_not_allowed: '群不在白名单',
