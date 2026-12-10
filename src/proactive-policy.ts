@@ -56,6 +56,17 @@ export function proactiveFeatures(candidate: Message, rows: ChatRecord[], now = 
   };
 }
 
+/**
+ * The decision model's input for one candidate: persona, the history before the batch, then the batch up to the
+ * candidate. Every candidate of a batch shares the prefix up to its own position, so the provider cache covers it.
+ */
+export function decisionState(persona: string, earlier: ChatRecord[], batch: ChatRecord[], candidate: number, imageContext: (message: Message) => string = () => ''): string {
+  const line = (row: ChatRecord) => row.direction === 'out'
+    ? `#${row.seq} ${shortTime(row.message.time)} 小狼（${row.reason === 'proactive' ? '自主插话' : '被召唤后回答'}，回应 #${row.message.seq}）：${row.text.slice(0, 300)}`
+    : `#${row.seq} ${shortTime(row.message.time)} ${row.message.name}(${row.message.sender})${isBotAuthor(row.message) ? '[机器人]' : ''}：${(row.text + imageContext(row.message)).slice(0, 300)}`;
+  return `[小狼的人设]\n${persona}\n\n[群聊记录]\n${[...earlier, ...batch].map(line).join('\n')}\n\n最后一条消息是 #${candidate}。`;
+}
+
 export const proactiveQuestions: DecisionQuestion[] = [
   { id: 'addressed', text: '最后一条消息是在对小狼说话，或在等小狼回应吗？', options: ['是', '否'] },
   { id: 'welcome', text: '如果小狼现在针对最后一条消息接一句，群友多半会自然接受吗？', options: ['是', '否'] },

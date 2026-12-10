@@ -5,6 +5,7 @@ import { evalRoot, openEval } from './context.js';
 import type { EvalContext } from './context.js';
 import { deciderSmoke } from './tasks/decider-smoke.js';
 import { segments } from './tasks/segments.js';
+import { proactiveDecider, proactiveImport, proactiveLabels, proactiveReview } from './tasks/proactive.js';
 
 /**
  * Offline evaluation entry point: `npm run eval -- <task> [--max-cny 0.5]`.
@@ -14,6 +15,10 @@ import { segments } from './tasks/segments.js';
 const tasks: Record<string, (context: EvalContext, args: string[]) => Promise<unknown>> = {
   'decider-smoke': deciderSmoke,
   segments,
+  'proactive-labels': proactiveLabels,
+  'proactive-review': proactiveReview,
+  'proactive-import': proactiveImport,
+  'proactive-decider': proactiveDecider,
 };
 
 async function main(): Promise<void> {

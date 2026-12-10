@@ -12,7 +12,7 @@ import type { UsageMeter } from './usage.js';
 import type { Decider } from './decision.js';
 import type { DecisionLog } from './decision-log.js';
 import type { ProactivePolicy } from './proactive-policy.js';
-import { proactiveFeatures, proactiveQuestions, proactiveScore, quietRequest, shortTime } from './proactive-policy.js';
+import { decisionState, proactiveFeatures, proactiveQuestions, proactiveScore, quietRequest } from './proactive-policy.js';
 
 interface GroupState {
   message: Message; pending: Message[]; fast: Set<number>; firstAt: number; activeUntil: number;
@@ -278,14 +278,9 @@ export class ProactiveTrigger {
     const job = (async () => {
       const rows = this.runtime.history(last, 40 + batch.length).filter(row => row.session === last.session);
       const first = batch[0]!.seq, earlier = rows.filter(row => row.seq < first).slice(-30);
-      const line = (row: ChatRecord) => row.direction === 'out'
-        ? `#${row.seq} ${shortTime(row.message.time)} 小狼（${row.reason === 'proactive' ? '自主插话' : '被召唤后回答'}，回应 #${row.message.seq}）：${row.text.slice(0, 300)}`
-        : `#${row.seq} ${shortTime(row.message.time)} ${row.message.name}(${row.message.sender})${row.message.metadata?.author?.bot ? '[机器人]' : ''}：${(row.text + this.runtime.imageContext(row.message)).slice(0, 300)}`;
-      // Shared prefix for every candidate of the batch: persona, then the history before the batch.
-      const prefix = `[小狼的人设]\n${this.runtime.persona(last)}\n\n[群聊记录]\n${earlier.map(line).join('\n')}`;
+      const persona = this.runtime.persona(last), imageContext = (message: Message) => this.runtime.imageContext(message);
       for (const candidate of allowed) {
-        const upTo = rows.filter(row => row.seq >= first && row.seq <= candidate.seq);
-        const stateText = `${prefix}\n${upTo.map(line).join('\n')}\n\n最后一条消息是 #${candidate.seq}。`;
+        const stateText = decisionState(persona, earlier, rows.filter(row => row.seq >= first && row.seq <= candidate.seq), candidate.seq, imageContext);
         const features = proactiveFeatures(candidate, rows);
         try {
           const answers = await withUsage(this.runtime.usage, 'decision', { scope: 'group', batch: batchId }, () => shadow.decider.decide(stateText, proactiveQuestions, signal));

@@ -30,10 +30,21 @@ export interface EvalContext {
   ledger: EvalLedger;
   fetch: typeof fetch;
   deepseek: DeepSeekModel;
+  /** Another DeepSeek model on the same key and budget, e.g. a stronger one for pre-labelling. */
+  deepseekModel(settings: Partial<ConstructorParameters<typeof DeepSeekModel>[0]> & { name: string }): DeepSeekModel;
+  /** Persona text of the snapshot's deployment: base persona plus the character anchor and reply style. */
+  persona: string;
   bailian: { key: string; baseUrl: string };
   /** Records in seq order as the chat pipeline sees them (replies resolved to their source message). */
   records(session: string, options?: { after?: number; before?: number }): ChatRecord[];
   sessions(): { session: string; count: number }[];
+}
+
+function personaText(): string {
+  const path = join(snapshotRoot, 'config.local.json');
+  if (!existsSync(path)) return '';
+  const config = object(JSON.parse(readFileSync(path, 'utf8'))), character = object(config?.character);
+  return [config?.persona, character?.anchor, character?.replyStyle].filter((part): part is string => typeof part === 'string' && !!part.trim()).join('\n');
 }
 
 export function openEval(task: string, runCap?: number): EvalContext {
@@ -58,6 +69,8 @@ export function openEval(task: string, runCap?: number): EvalContext {
     deepseekKey, guarded);
   return {
     database, db, store, ledger, fetch: guarded, deepseek,
+    deepseekModel: settings => new DeepSeekModel({ baseUrl: 'https://api.deepseek.com', thinking: false, timeoutMs: 120000, maxOutputTokens: 1024, retries: 1, ...settings }, deepseekKey, guarded),
+    persona: personaText(),
     bailian: { key: typeof secrets?.embedding === 'string' ? secrets.embedding : '', baseUrl: typeof memory?.embeddingBaseUrl === 'string' ? memory.embeddingBaseUrl : '' },
     records(session, options = {}) {
       const result: ChatRecord[] = [];
