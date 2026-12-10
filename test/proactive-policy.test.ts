@@ -164,3 +164,16 @@ test('deleting a message removes the proactive decisions about it', async t => {
     assert.equal(db.prepare('SELECT COUNT(*) count FROM decision_outcomes').get()!.count, 1);
   } finally { db.close(); store.close(); }
 });
+
+test('settings saved with the shadow switch migrate to the decider mode; new settings default to veto', async () => {
+  const { triggerSettings } = await import('../src/trigger-config.js');
+  const { config } = await import('./fixtures.js');
+  const base = config();
+  const legacy = triggerSettings({ ...base, trigger: { privateReply: true, groupMention: true, groupKeywords: true, words: ['小狼'],
+    proactive: { ...proactiveDefaults, decider: undefined, deciderMaxPerDay: undefined, shadow: true, shadowMaxPerDay: 50 } as never } });
+  assert.equal(legacy.proactive.decider, 'shadow'); assert.equal(legacy.proactive.deciderMaxPerDay, 50);
+  assert.equal((legacy.proactive as Record<string, unknown>).shadow, undefined);
+  const off = triggerSettings({ ...base, trigger: { privateReply: true, groupMention: true, groupKeywords: true, words: ['小狼'], proactive: { ...proactiveDefaults, shadow: false } as never } });
+  assert.equal(off.proactive.decider, 'veto');
+  assert.equal(triggerSettings(base).proactive.decider, 'veto');
+});
