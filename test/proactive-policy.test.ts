@@ -42,18 +42,18 @@ test('features come from code: who is addressed, bots, empty content, Xiaolang\'
 });
 
 const answer = (id: string, probs: number[]): DecisionAnswer => ({ id, raw: probs, probs, mass: 1 });
-test('the score is max(addressed, welcome) times the expected value of the reply kind, minus feature costs', () => {
+test('the score is max(addressed, welcome); bot authors and complaints veto; thresholds come from the settings', () => {
   const features = proactiveFeatures(message(10, '有人知道怎么配置吗'), []);
-  const answers = [answer('addressed', [0.2, 0.8]), answer('welcome', [0.9, 0.1]), answer('kind', [0, 1, 0, 0])];
+  const answers = [answer('addressed', [0.02, 0.98]), answer('welcome', [0.3, 0.7]), answer('kind', [0, 1, 0, 0])];
   const idle = proactiveScore(answers, features, 'idle');
-  assert.ok(Math.abs(idle.score - (0.9 - proactivePolicyDefaults.cost.base)) < 1e-9);
-  assert.equal(idle.reply, true);
+  assert.equal(idle.score, 0.3); assert.equal(idle.reply, true); assert.equal(idle.kind, 1); assert.deepEqual(idle.vetoes, []);
   const bot = proactiveScore(answers, { ...features, otherBot: true, annoyed: true }, 'idle');
-  assert.equal(bot.reply, false); assert.equal(bot.parts.otherBot, proactivePolicyDefaults.cost.otherBot);
-  const nothing = proactiveScore([answer('addressed', [0.9, 0.1]), answer('welcome', [0.9, 0.1]), answer('kind', [1, 0, 0, 0])], features, 'active');
-  assert.equal(nothing.reply, false, '"no response needed" carries no value');
-  const strict = policySettings({ threshold: { idle: 0.9 } });
+  assert.equal(bot.reply, false); assert.deepEqual(bot.vetoes, ['otherBot', 'annoyed']);
+  const faint = [answer('addressed', [0.03, 0.97]), answer('welcome', [0.01, 0.99])];
+  assert.equal(proactiveScore(faint, features, 'idle').reply, false); assert.equal(proactiveScore(faint, features, 'active').reply, true, 'active mode has the lower threshold');
+  const strict = policySettings({ threshold: { idle: 0.5 }, veto: { lowContent: true } });
   assert.equal(proactiveScore(answers, features, 'idle', strict).reply, false); assert.equal(strict.threshold.active, proactivePolicyDefaults.threshold.active);
+  assert.deepEqual(proactiveScore(answers, { ...features, lowContent: true }, 'active', strict).vetoes, ['lowContent']);
 });
 
 class FakeDecider implements Decider {
@@ -84,8 +84,9 @@ test('the shadow run scores every candidate, records it next to the current judg
     const bySeq = new Map(records.map(record => [record.subject, record]));
     assert.equal(bySeq.get('2')!.features.current, 'selected'); assert.equal(bySeq.get('1')!.features.current, 'unselected');
     assert.equal(bySeq.get('3')!.features.otherBot, true);
-    assert.ok(bySeq.get('3')!.score! < bySeq.get('1')!.score!, 'a bot author costs more');
-    assert.ok(decider.states.every(state => state.startsWith('[小狼的人设]\n人设正文\n\n[群聊记录]')));
+    assert.equal(bySeq.get('3')!.decision, 'silent', 'a bot author is vetoed'); assert.deepEqual(bySeq.get('3')!.features.vetoes, ['otherBot']);
+    assert.equal(bySeq.get('1')!.decision, 'reply'); assert.equal(bySeq.get('2')!.features.vetoedCurrent, false);
+    assert.ok(decider.states.every(state => state.startsWith('[小狼的人设]\n人设正文\n\n[插话准则]') && state.includes('[群聊记录]')));
     assert.ok(decider.states[1]!.startsWith(decider.states[0]!.split('\n\n最后一条')[0]!), 'later candidates extend the same prefix');
     assert.ok(logs.some(entry => entry.code === 'proactive_shadow'));
 

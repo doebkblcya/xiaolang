@@ -1,6 +1,7 @@
 import type { ChatRecord, Message } from './contracts.js';
 import type { DecisionAnswer, DecisionQuestion } from './decision.js';
 import { isBotAuthor } from './proactive-history.js';
+import { segmentText } from './messages.js';
 
 /**
  * Proactive participation as "score + policy" (Docs/重构方案.md §5.2): code computes features, a decision model answers
@@ -63,50 +64,53 @@ export function proactiveFeatures(candidate: Message, rows: ChatRecord[], now = 
 export function decisionState(persona: string, earlier: ChatRecord[], batch: ChatRecord[], candidate: number, imageContext: (message: Message) => string = () => ''): string {
   const line = (row: ChatRecord) => row.direction === 'out'
     ? `#${row.seq} ${shortTime(row.message.time)} 小狼（${row.reason === 'proactive' ? '自主插话' : '被召唤后回答'}，回应 #${row.message.seq}）：${row.text.slice(0, 300)}`
-    : `#${row.seq} ${shortTime(row.message.time)} ${row.message.name}(${row.message.sender})${isBotAuthor(row.message) ? '[机器人]' : ''}：${(row.text + imageContext(row.message)).slice(0, 300)}`;
-  return `[小狼的人设]\n${persona}\n\n[群聊记录]\n${[...earlier, ...batch].map(line).join('\n')}\n\n最后一条消息是 #${candidate}。`;
+    : `#${row.seq} ${shortTime(row.message.time)} ${row.message.name}(${row.message.sender})${isBotAuthor(row.message) ? '[机器人]' : ''}：${(segmentText(row.message.segments) + imageContext(row.message)).replace(/\s+/g, ' ').trim().slice(0, 300)}`;
+  return `[小狼的人设]\n${persona}\n\n[插话准则]\n${participationGuide}\n\n[群聊记录]\n${[...earlier, ...batch].map(line).join('\n')}\n\n最后一条消息是 #${candidate}。`;
 }
+
+/**
+ * What a good interjection is, shared by the decision model's input and the labelling prompt of the offline eval.
+ * Without it the model answers "would it be welcome" with yes almost always (2026-12-10 eval: mean 0.98, AUC 0.65).
+ */
+export const participationGuide = `小狼是群成员之一：被@、引用或叫名字时会回答；没被叫到时，可以自己决定接不接话。好的插话让群友觉得自然、有用或有趣：回答没人答的问题、纠正明显的错误、接住冲着小狼来的话。坏的插话是：抢答别人之间的对话、对无关紧要的话逐条点评、附和或复述、和别的机器人互相刷屏、在有人嫌吵时继续说、看不到图片内容却硬接。同一段连续对话里，最多接最值得接的一条。`;
 
 export const proactiveQuestions: DecisionQuestion[] = [
   { id: 'addressed', text: '最后一条消息是在对小狼说话，或在等小狼回应吗？', options: ['是', '否'] },
-  { id: 'welcome', text: '如果小狼现在针对最后一条消息接一句，群友多半会自然接受吗？', options: ['是', '否'] },
+  { id: 'welcome', text: '按照上面的插话准则，小狼此刻应该主动接最后一条消息吗？', options: ['应该', '不应该'] },
   { id: 'kind', text: '对最后一条消息，小狼最合适的回应是？', options: ['不需要回应', '回答或帮忙', '接梗或情绪回应', '补充信息或纠正'] },
 ];
 
+/**
+ * Calibrated on the 2026-12-10 labelled set (200 candidates, eval `proactive-decider`): ranking by
+ * max(P(addressed), P(welcome)) gave AUC 0.81, while weighting by the reply kind and subtracting feature costs lowered it
+ * to 0.67, because the model's probabilities are extreme and a fixed cost pushes almost everything under any threshold.
+ * So the score is that maximum, and only features that should silence Xiaolang regardless act, as vetoes.
+ */
 export interface ProactivePolicy {
-  /** Value of each `kind` option, in question order; the expectation over the answer is used. */
-  value: number[];
-  /** Costs subtracted from the score. */
-  cost: { base: number; perRecentSelf: number; perRecentProactive: number; otherBot: number; annoyed: number; topicReplied: number; mentionsOther: number; lowContent: number };
+  /** Features that rule a reply out. */
+  veto: { otherBot: boolean; annoyed: boolean; lowContent: boolean };
   threshold: { active: number; idle: number };
 }
 export const proactivePolicyDefaults: ProactivePolicy = {
-  value: [0, 1, 0.8, 0.9],
-  cost: { base: 0.15, perRecentSelf: 0.03, perRecentProactive: 0.05, otherBot: 0.4, annoyed: 0.5, topicReplied: 0.1, mentionsOther: 0.25, lowContent: 0.2 },
-  threshold: { active: 0.3, idle: 0.45 },
+  veto: { otherBot: true, annoyed: true, lowContent: false },
+  threshold: { active: 0.02, idle: 0.05 },
 };
-const number = { type: 'number', minimum: 0, maximum: 5 };
 export const proactivePolicySchema = {
   type: 'object', additionalProperties: false, properties: {
-    value: { type: 'array', minItems: 4, maxItems: 4, items: { type: 'number', minimum: 0, maximum: 2 } },
-    cost: { type: 'object', additionalProperties: false, properties: Object.fromEntries(Object.keys(proactivePolicyDefaults.cost).map(key => [key, number])) },
-    threshold: { type: 'object', additionalProperties: false, properties: { active: { type: 'number', minimum: -1, maximum: 2 }, idle: { type: 'number', minimum: -1, maximum: 2 } } },
+    veto: { type: 'object', additionalProperties: false, properties: Object.fromEntries(Object.keys(proactivePolicyDefaults.veto).map(key => [key, { type: 'boolean' }])) },
+    threshold: { type: 'object', additionalProperties: false, properties: { active: { type: 'number', minimum: 0, maximum: 1 }, idle: { type: 'number', minimum: 0, maximum: 1 } } },
   },
 };
-export function policySettings(raw?: Partial<{ value: number[]; cost: Partial<ProactivePolicy['cost']>; threshold: Partial<ProactivePolicy['threshold']> }>): ProactivePolicy {
-  return { value: raw?.value?.length === 4 ? [...raw.value] : [...proactivePolicyDefaults.value],
-    cost: { ...proactivePolicyDefaults.cost, ...raw?.cost }, threshold: { ...proactivePolicyDefaults.threshold, ...raw?.threshold } };
+export type PolicyInput = Partial<{ veto: Partial<ProactivePolicy['veto']>; threshold: Partial<ProactivePolicy['threshold']> }>;
+export function policySettings(raw?: PolicyInput): ProactivePolicy {
+  return { veto: { ...proactivePolicyDefaults.veto, ...raw?.veto }, threshold: { ...proactivePolicyDefaults.threshold, ...raw?.threshold } };
 }
 
-export interface PolicyResult { score: number; reply: boolean; benefit: number; cost: number; parts: Record<string, number> }
-/** score = max(P(addressed), P(welcome)) × E[value(kind)] − cost(features); reply when it clears the mode's threshold. */
+export interface PolicyResult { score: number; reply: boolean; vetoes: string[]; kind: number }
+/** score = max(P(addressed), P(welcome)); reply when no veto applies and the score clears the mode's threshold. */
 export function proactiveScore(answers: DecisionAnswer[], features: ProactiveFeatures, mode: 'active' | 'idle', policy = proactivePolicyDefaults): PolicyResult {
   const probs = (id: string) => answers.find(answer => answer.id === id)?.probs;
-  const addressed = probs('addressed')?.[0] ?? 0, welcome = probs('welcome')?.[0] ?? 0, kind = probs('kind') ?? [1, 0, 0, 0];
-  const value = kind.reduce((sum, p, i) => sum + p * (policy.value[i] ?? 0), 0);
-  const c = policy.cost, parts: Record<string, number> = { base: c.base, recentSelf: c.perRecentSelf * features.selfRecent, recentProactive: c.perRecentProactive * features.proactiveRecent,
-    otherBot: features.otherBot ? c.otherBot : 0, annoyed: features.annoyed ? c.annoyed : 0, topicReplied: features.topicReplied ? c.topicReplied : 0,
-    mentionsOther: features.mentionsOther ? c.mentionsOther : 0, lowContent: features.lowContent ? c.lowContent : 0 };
-  const cost = Object.values(parts).reduce((a, b) => a + b, 0), benefit = Math.max(addressed, welcome) * value, score = benefit - cost;
-  return { score, reply: score > policy.threshold[mode], benefit, cost, parts };
+  const score = Math.max(probs('addressed')?.[0] ?? 0, probs('welcome')?.[0] ?? 0), kind = probs('kind') ?? [1];
+  const vetoes = (Object.keys(policy.veto) as (keyof ProactivePolicy['veto'])[]).filter(key => policy.veto[key] && features[key]);
+  return { score, reply: !vetoes.length && score > policy.threshold[mode], vetoes, kind: kind.indexOf(Math.max(...kind)) };
 }

@@ -12,6 +12,7 @@ import type { EvalContext } from '../context.js';
  * Labelled set for proactive participation (Docs/重构方案.md §5.3, §9) and the decision model's scores on it.
  *
  *   npm run eval -- proactive-labels [--count 200] [--dry]   sample candidates from the snapshot and pre-label them with a strong model
+ *   npm run eval -- proactive-crosscheck [--model deepseek-flash]  label the same windows with a second model; list disagreements
  *   npm run eval -- proactive-review                         write a local review page for 50 of them (nothing leaves the machine)
  *   npm run eval -- proactive-import <file>                  merge the page's exported corrections
  *   npm run eval -- proactive-decider [--limit N]            score the labelled set with the decision model and report AUC / calibration
@@ -29,8 +30,13 @@ export interface ProactiveLabel {
   handled: 'proactive' | 'none';
   model: { addressed: boolean; welcome: boolean; kind: number; reply: boolean; confidence: 'high' | 'medium' | 'low'; note: string };
   labeler: string;
+  /** An independent second labeller on the same window. */
+  second?: { addressed: boolean; welcome: boolean; kind: number; reply: boolean; note: string; labeler: string };
+  /** Adjudicated label; `reviewer` says who decided (the user, or Claude on a disagreement). */
   human?: { addressed: boolean; welcome: boolean; kind: number; reply: boolean };
+  reviewer?: 'user' | 'claude';
 }
+/** Reviewed label first; otherwise the labels both models agree on; otherwise the first model. */
 const final = (label: ProactiveLabel) => label.human ?? label.model;
 
 function readLabels(): ProactiveLabel[] {
@@ -117,6 +123,56 @@ export async function proactiveLabels(context: EvalContext, args: string[]) {
   return summary(labels);
 }
 
+/** Parses one labelling response into per-seq labels; rows outside the window are ignored. */
+function parseLabels(content: string, candidates: ChatRecord[]) {
+  const parsed = object(JSON.parse(content.replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '')));
+  return (Array.isArray(parsed?.labels) ? parsed.labels : []).flatMap(raw => {
+    const item = object(raw), row = candidates.find(candidate => candidate.seq === item?.seq);
+    if (!item || !row || typeof item.addressed !== 'boolean' || typeof item.welcome !== 'boolean' || typeof item.reply !== 'boolean' || ![0, 1, 2, 3].includes(Number(item.kind))) return [];
+    return [{ row, addressed: item.addressed, welcome: item.welcome, kind: Number(item.kind), reply: item.reply,
+      confidence: ['high', 'medium', 'low'].includes(String(item.confidence)) ? item.confidence as 'high' | 'medium' | 'low' : 'medium' as const, note: String(item.note ?? '').slice(0, 40) }];
+  });
+}
+
+export async function proactiveCrosscheck(context: EvalContext, args: string[]) {
+  const option = (name: string) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
+  const name = option('--model') ?? 'deepseek-flash', labels = readLabels();
+  if (!labels.length) throw new Error('还没有标注，先运行 proactive-labels');
+  const labeler = context.deepseekModel({ name, thinking: true, reasoningEffort: 'high', maxOutputTokens: 12000, timeoutMs: 240000 });
+  const windows = new Map<string, ProactiveLabel[]>();
+  for (const label of labels) if (!label.second || args.includes('--force')) {
+    const key = `${label.session}|${label.window.join('-')}`;
+    windows.set(key, [...windows.get(key) ?? [], label]);
+  }
+  let index = 0;
+  for (const group of windows.values()) {
+    index++;
+    const first = group[0]!, rows = context.records(first.session, { after: first.window[0] - 1, before: first.window[1] + 1 });
+    const wanted = new Set(group.map(label => label.seq)), candidates = rows.filter(row => wanted.has(row.seq));
+    const visible = rows.filter(row => row.seq <= Math.max(...wanted));
+    const user = `[小狼的人设]\n${context.persona}\n\n[群聊记录]\n${visible.map(line).join('\n')}\n\n[待标注]\n${candidates.map(row => `#${row.seq}`).join('、')}`;
+    try {
+      const response = await labeler.complete([{ role: 'system', content: labelInstruction }, { role: 'user', content: user }], [], AbortSignal.timeout(250000));
+      for (const item of parseLabels(response.content ?? '', candidates)) {
+        const label = group.find(candidate => candidate.seq === item.row.seq)!;
+        label.second = { addressed: item.addressed, welcome: item.welcome, kind: item.kind, reply: item.reply, note: item.note, labeler: name };
+      }
+    } catch (error) { console.warn(`窗口 ${index} 交叉标注失败：${(error as Error).message}`); }
+    console.info(`窗口 ${index}/${windows.size}，已花 ¥${context.ledger.status.spentCny.toFixed(4)}`);
+  }
+  writeLabels(labels);
+  const both = labels.filter(label => label.second);
+  const agree = (key: 'addressed' | 'welcome' | 'kind' | 'reply') => both.filter(label => label.model[key] === label.second![key]).length;
+  const disputed = both.filter(label => label.model.reply !== label.second!.reply || label.model.addressed !== label.second!.addressed);
+  // The adjudication sheet: context and both labels for every disagreement, for the reviewer to decide.
+  const sheet = disputed.map(label => ({ session: label.session, seq: label.seq,
+    lines: context.records(label.session, { after: label.seq - 40, before: label.seq + 1 }).slice(-10).map(line), first: label.model, second: label.second }));
+  const path = join(labelsDir, 'proactive-disputed.json');
+  writeFileSync(path, JSON.stringify(sheet, null, 1), { mode: 0o600 });
+  console.info(`分歧 ${disputed.length} 条：${path}`);
+  return { compared: both.length, agreement: { addressed: agree('addressed'), welcome: agree('welcome'), kind: agree('kind'), reply: agree('reply') }, disputed: disputed.length };
+}
+
 function summary(labels: ProactiveLabel[]) {
   const count = (test: (label: ProactiveLabel) => boolean) => labels.filter(test).length;
   return { total: labels.length, reviewed: count(label => !!label.human), reply: count(label => final(label).reply), addressed: count(label => final(label).addressed),
@@ -164,10 +220,11 @@ export async function proactiveImport(_context: EvalContext, args: string[]) {
   const reviewed = JSON.parse(readFileSync(file, 'utf8')) as { session: string; seq: number; addressed: boolean; welcome: boolean; kind: number; reply: boolean }[];
   const labels = readLabels();
   let merged = 0;
+  const reviewer = args.includes('--by-claude') ? 'claude' as const : 'user' as const;
   for (const item of reviewed) {
     const label = labels.find(candidate => candidate.session === item.session && candidate.seq === item.seq);
     if (!label) continue;
-    label.human = { addressed: item.addressed, welcome: item.welcome, kind: item.kind, reply: item.reply }; merged++;
+    label.human = { addressed: item.addressed, welcome: item.welcome, kind: item.kind, reply: item.reply }; label.reviewer = reviewer; merged++;
   }
   writeLabels(labels);
   const agreement = (key: 'addressed' | 'welcome' | 'kind' | 'reply') => labels.filter(label => label.human).filter(label => label.human![key] === label.model[key]).length;
@@ -192,6 +249,11 @@ export function ece(probs: number[], positive: boolean[]): number {
     error += index.length / probs.length * Math.abs(mean - rate);
   }
   return error;
+}
+
+function counts(decided: boolean[], truth: boolean[]) {
+  const tp = decided.filter((d, i) => d && truth[i]).length, fp = decided.filter((d, i) => d && !truth[i]).length, positives = truth.filter(Boolean).length;
+  return { replies: tp + fp, tp, fp, precision: tp + fp ? tp / (tp + fp) : null, recall: positives ? tp / positives : null };
 }
 
 export async function proactiveDecider(context: EvalContext, args: string[]) {
@@ -229,7 +291,9 @@ export async function proactiveDecider(context: EvalContext, args: string[]) {
     ece: { addressed: ece(prob('addressed'), truth('addressed')), welcome: ece(prob('welcome'), truth('welcome')) },
     kindAccuracy: results.length ? kindHits / results.length : null,
     policy: { idle: confusion('idle'), active: confusion('active') },
-    currentJudgement: { replies: current.filter(Boolean).length, agreeWithLabel: current.filter((c, i) => c === truth('reply')[i]).length },
+    currentJudgement: { agreeWithLabel: current.filter((c, i) => c === truth('reply')[i]).length, ...counts(current, truth('reply')) },
+    /** The current judgement's selections with the decision model as a veto (idle threshold). */
+    currentWithVeto: counts(current.map((c, i) => c && results[i]!.idle), truth('reply')),
     items: results.map(result => ({ session: result.label.session.slice(0, 40), seq: result.label.seq, reply: final(result.label).reply, score: +result.score.toFixed(3),
       addressed: +result.answers[0]!.probs[0]!.toFixed(3), welcome: +result.answers[1]!.probs[0]!.toFixed(3), handled: result.label.handled })),
   };

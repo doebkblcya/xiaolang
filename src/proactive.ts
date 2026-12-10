@@ -286,9 +286,11 @@ export class ProactiveTrigger {
           const answers = await withUsage(this.runtime.usage, 'decision', { scope: 'group', batch: batchId }, () => shadow.decider.decide(stateText, proactiveQuestions, signal));
           const result = proactiveScore(answers, features, mode, shadow.policy());
           shadow.log.record({ purpose: 'proactive', session: candidate.session, subject: String(candidate.seq), decider: shadow.decider.name,
-            features: { ...features, mode, batch: batchId, current: selected.has(candidate.seq) ? 'selected' : selected.size ? 'unselected' : 'silent', costs: result.parts, benefit: result.benefit },
+            features: { ...features, mode, batch: batchId, current: selected.has(candidate.seq) ? 'selected' : selected.size ? 'unselected' : 'silent', vetoes: result.vetoes, kind: result.kind,
+              // The current judgement filtered by this one, the variant that scored best offline.
+              vetoedCurrent: selected.has(candidate.seq) && !result.reply },
             answers: answers.map(({ id, raw, probs }) => ({ id, raw, probs })), score: result.score, decision: result.reply ? 'reply' : 'silent' });
-          this.report(state, 'proactive_shadow', { ...messageLog(candidate), batchId, state: result.reply ? 'reply' : 'silent', reason: `影子判断得分 ${result.score.toFixed(2)}（${mode === 'active' ? '激活' : '旁观'}阈值 ${shadow.policy().threshold[mode]}）`,
+          this.report(state, 'proactive_shadow', { ...messageLog(candidate), batchId, state: result.reply ? 'reply' : 'silent', reason: `影子判断得分 ${result.score.toFixed(3)}（${mode === 'active' ? '激活' : '旁观'}阈值 ${shadow.policy().threshold[mode]}${result.vetoes.length ? `，否决：${result.vetoes.join('、')}` : ''}）`,
             fields: [{ label: '对小狼说', value: answers[0]!.probs[0]!.toFixed(2) }, { label: '受欢迎', value: answers[1]!.probs[0]!.toFixed(2) }, { label: '现行判断', value: selected.has(candidate.seq) ? '选中' : '未选' }] });
         } catch (error) {
           if (signal.aborted && this.shadowController.signal.aborted) return;

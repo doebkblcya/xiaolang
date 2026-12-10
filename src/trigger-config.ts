@@ -1,6 +1,6 @@
 import type { Config } from './config.js';
 import type { ThinkingLevel } from './contracts.js';
-import type { ProactivePolicy } from './proactive-policy.js';
+import type { PolicyInput } from './proactive-policy.js';
 import { proactivePolicySchema } from './proactive-policy.js';
 export interface ProactiveSettings {
   enabled: boolean;
@@ -16,7 +16,7 @@ export interface ProactiveSettings {
   /** Candidates scored by the shadow run per Beijing day. */
   shadowMaxPerDay?: number;
   /** Coefficients of the scored policy; see src/proactive-policy.ts. */
-  policy?: Partial<{ value: number[]; cost: Partial<ProactivePolicy['cost']>; threshold: Partial<ProactivePolicy['threshold']> }>;
+  policy?: PolicyInput;
 }
 export const proactiveDefaults: ProactiveSettings = {
   enabled: false, excludedGroupIds: [], activeSeconds: 60, idleSeconds: 60,
