@@ -88,7 +88,9 @@ test('one extraction call per batch handles state changes and ignores duplicates
       assert.equal(memory.status().extractionError, null);
     }
     assert.ok(background.options.every(value => value?.thinking === true && value.reasoningEffort === 'low' && value.maxOutputTokens === 8192));
-    assert.equal(background.requests.length, 3); assert.equal(embedded.length, 2);
+    assert.equal(background.requests.length, 3);
+    // Three neighbour searches (one per batch) and two index updates.
+    assert.equal(embedded.length, 5);
     const item = (memory.list('').items as MemoryItem[])[0]!;
     assert.equal(item.version, 2); assert.deepEqual(item.sources, [2]);
     const message = app.ctx.store.record(3)!.message;
@@ -104,11 +106,11 @@ test('one extraction call per batch handles state changes and ignores duplicates
   } finally { await app.stop(); }
 });
 
-test('two operations against one old memory abort the whole batch and leave the extraction cursor unchanged', async () => {
+test('a second operation against the same memory is rejected alone; the batch is written and recorded', async () => {
   const options = config(); options.chatEnabled = false; options.memory = { ...settings, enabled: true, images: false };
   const background = new FakeModel(async messages => {
     const input = JSON.parse(messages.at(-1)!.content!), old = input.existing[0];
-    return { role: 'assistant', content: JSON.stringify({ memories: [1, 2].map(() => ({ id: old.id, version: old.version, kind: old.kind, people: old.people, importance: old.importance, operation: 'update', sources: [2], content: '重复修改' })) }) };
+    return { role: 'assistant', content: JSON.stringify({ memories: ['用户200搬到了上海。', '重复修改'].map(content => ({ id: old.id, version: old.version, kind: old.kind, people: old.people, importance: old.importance, operation: 'supersede', sources: [2], content })) }) };
   });
   const app = await createApp(options, { adapter: new FakeAdapter(), model: new FakeModel(), memoryModel: background });
   try {
@@ -118,8 +120,35 @@ test('two operations against one old memory abort the whole batch and leave the 
     memory.repository.meta('cursor', '1');
     app.ctx.intake.receive(event('我搬到了上海', 2));
     await memory.process();
-    assert.equal(memory.status().extractionError, 'memory_duplicate_operation');
-    assert.equal(memory.status().processedThrough, 1); assert.equal(memory.repository.get(first.item.id)?.version, 1);
+    assert.equal(memory.status().extractionError, null);
+    assert.equal(memory.status().processedThrough, 2);
+    assert.equal(memory.repository.get(first.item.id)?.content, '用户200搬到了上海。');
+    const [record] = memory.repository.extractions(1);
+    assert.deepEqual(record!.rejected.map(entry => (entry as { reason: string }).reason), ['memory_duplicate_operation']);
+    assert.equal(record!.accepted.length, 1);
+  } finally { await app.stop(); }
+});
+
+test('bot accounts are not extraction sources, and a batch failing three times in a row is skipped', async () => {
+  const options = config(); options.chatEnabled = false; options.memory = { ...settings, enabled: true, images: false };
+  let seen: number[] = [];
+  const background = new FakeModel(async messages => {
+    seen = JSON.parse(messages.at(-1)!.content!).messages.map((row: { seq: number }) => row.seq);
+    return { role: 'assistant', content: 'not json' };
+  });
+  const app = await createApp(options, { adapter: new FakeAdapter(), model: new FakeModel(), memoryModel: background });
+  try {
+    const memory = app.ctx.memory as ChatMemory;
+    app.ctx.intake.receive(event('我住北京', 1));
+    app.ctx.intake.receive({ ...event('机器人播报', 2, 100, 900), metadata: { author: { bot: true } } } as never);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      (memory as unknown as { retryAfter: number }).retryAfter = 0;
+      await memory.process();
+      assert.deepEqual(seen, [1], 'the bot message is left out');
+      assert.equal(memory.status().processedThrough, attempt < 3 ? 0 : 2);
+    }
+    assert.equal(memory.status().extractionError, 'memory_batch_skipped');
+    assert.deepEqual(memory.repository.extractions(5).map(record => record.error), ['memory_invalid_model_response', 'memory_invalid_model_response', 'memory_invalid_model_response']);
   } finally { await app.stop(); }
 });
 

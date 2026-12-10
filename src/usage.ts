@@ -12,14 +12,14 @@ export type UsagePurpose = typeof usagePurposes[number];
 export interface UsageContext { turn?: string; step?: number; scope?: 'private' | 'group'; compaction?: string; /** Proactive judgement batch. */ batch?: string }
 interface Scope extends UsageContext { purpose: UsagePurpose; meter: UsageMeter }
 const scopes = new AsyncLocalStorage<Scope>();
-export interface RequestMeta { provider: 'deepseek' | 'bailian'; model: string; kind: 'chat' | 'embedding' | 'web'; streaming?: boolean; thinking?: string; attempt?: number }
+export interface RequestMeta { provider: 'deepseek' | 'bailian'; model: string; kind: 'chat' | 'embedding' | 'rerank' | 'web'; streaming?: boolean; thinking?: string; attempt?: number }
 interface Tokens { input: number | null; output: number | null; total: number | null; cached: number | null; reasoning: number | null }
 const count = (value: unknown): number | null => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 function tokens(raw: unknown, kind: RequestMeta['kind']): Tokens {
   const u = object(raw);
   return {
-    input: count(u?.prompt_tokens) ?? count(u?.input_tokens) ?? (kind === 'embedding' ? count(u?.total_tokens) : null),
-    output: count(u?.completion_tokens) ?? count(u?.output_tokens) ?? (kind === 'embedding' && u ? 0 : null),
+    input: count(u?.prompt_tokens) ?? count(u?.input_tokens) ?? (kind === 'embedding' || kind === 'rerank' ? count(u?.total_tokens) : null),
+    output: count(u?.completion_tokens) ?? count(u?.output_tokens) ?? ((kind === 'embedding' || kind === 'rerank') && u ? 0 : null),
     total: count(u?.total_tokens),
     cached: count(u?.prompt_cache_hit_tokens) ?? count(object(u?.prompt_tokens_details)?.cached_tokens) ?? count(object(u?.input_tokens_details)?.cached_tokens),
     reasoning: count(object(u?.completion_tokens_details)?.reasoning_tokens) ?? count(object(u?.output_tokens_details)?.reasoning_tokens),

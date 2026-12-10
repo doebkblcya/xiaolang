@@ -18,6 +18,7 @@ import { ToolRegistry } from './tools.js';
 import { toolingDefaults, toolingSchemas } from './tooling-config.js';
 import { Sender, outputSchema } from './output.js';
 import type { Embeddings } from './embedding.js';
+import type { Reranker } from './rerank.js';
 import { abortable, check, code, Failure } from './errors.js';
 import { checkPlugins, configurePlugins } from './plugins.js';
 import { builtinTitles, externalTitles, pluginEntries, builtinEnabled } from './plugin-catalog.js';
@@ -114,6 +115,7 @@ export interface AppOptions {
   memoryModel?: Model;
   personaModel?: Model;
   embeddings?: Embeddings;
+  reranker?: Reranker;
   imageFetch?: typeof fetch;
   webFetch?: typeof fetch;
 }

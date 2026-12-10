@@ -54,7 +54,7 @@ export const apply = (ctx, settings) => {
     const section = tooling.toolingSections[id];
     let options = 'config';
     let setup = '';
-    if (id === 'xiaolang-memory') { setup = 'config.memory = {...config.memory,...settings}; delete config.memory.apiKey;'; options = '{config, apiKey: options.apiKey, embeddingKey: settings.apiKey || options.embeddingKey, model: options.memoryModel, embeddings: options.embeddings, imageFetch: options.imageFetch}'; }
+    if (id === 'xiaolang-memory') { setup = 'config.memory = {...config.memory,...settings}; delete config.memory.apiKey;'; options = '{config, apiKey: options.apiKey, embeddingKey: settings.apiKey || options.embeddingKey, model: options.memoryModel, embeddings: options.embeddings, reranker: options.reranker, imageFetch: options.imageFetch}'; }
     if (id === 'xiaolang-persona') { setup = 'config.character = {...config.character,...settings};'; options = '{config, apiKey: options.apiKey, model: options.personaModel}'; }
     if (id === 'xiaolang-web') options = '{config, apiKey: options.apiKey, fetcher: options.webFetch}';
     if (section) setup = `config.tooling = {...config.tooling, ${section}: {...config.tooling?.${section},...settings}};`;

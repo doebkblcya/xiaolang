@@ -3,7 +3,7 @@ import type { PersonaConfig } from './persona-config.js';
 import { readFile } from 'node:fs/promises';
 import { Ajv } from 'ajv';
 import { Failure } from './errors.js';
-import { memoryProperties } from './memory-config.js';
+import { memoryProperties, optionalMemoryKeys } from './memory-config.js';
 import type { MemoryConfig } from './memory-config.js';
 import { textTokens } from './context-budget.js';
 import { toolingSchemas, mcpConnections } from './tooling-config.js';
@@ -61,7 +61,7 @@ const schema = {
       proactive: proactiveSchema,
     } },
     output: { type: 'object', additionalProperties: false, required: ['mode'], properties: { mode: { enum: ['normal', 'streaming'] } } },
-    memory: { type: 'object', additionalProperties: false, required: Object.keys(memoryProperties).filter(key => !key.endsWith('Thinking') && key !== 'recallMinSimilarity'), properties: memoryProperties },
+    memory: { type: 'object', additionalProperties: false, required: Object.keys(memoryProperties).filter(key => !key.endsWith('Thinking') && !optionalMemoryKeys.has(key)), properties: memoryProperties },
     tooling: { type: 'object', additionalProperties: false, required: Object.keys(toolingSchemas), properties: toolingSchemas },
     failureFeedback: { type: 'object', additionalProperties: false, required: ['enabled'], properties: { enabled: { type: 'boolean' } } },
     logging: { type: 'object', additionalProperties: false, properties: {

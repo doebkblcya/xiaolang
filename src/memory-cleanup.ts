@@ -4,6 +4,7 @@ import * as vec from 'sqlite-vec';
 import { imageKey } from './image-identity.js';
 import { imageSegments } from './messages.js';
 import { forgetSegments } from './memory-segments.js';
+import { forgetExtracted, forgetExtractionsOf, forgetRecalled } from './memory-records.js';
 export const cleanup: DataCleanup = {
   kind: 'memory', prepare(db, exists) { if (exists('memory_vec')) vec.load(db); },
   erase(db, context) {
@@ -23,9 +24,11 @@ export const cleanup: DataCleanup = {
       for (const row of db.prepare('SELECT memory_id,payload FROM memory_versions').all()) {
         if ((JSON.parse(String(row.payload)).sources as number[]).some(seq => seqs.has(seq))) memoryIds.add(String(row.memory_id));
       }
+      const erasedContents = new Map<string, string[]>();
       for (const id of memoryIds) {
         const item = db.prepare('SELECT content,sources FROM memory_items WHERE id=?').get(id);
         const versions = db.prepare('SELECT payload FROM memory_versions WHERE memory_id=?').all(id).map(row => JSON.parse(String(row.payload)));
+        erasedContents.set(id, [item?.content, ...versions.map(v => v.content)].filter((content): content is string => typeof content === 'string'));
         const origins = [...(item ? JSON.parse(String(item.sources)) as number[] : []), ...versions.flatMap(v => v.sources as number[])];
         // Keep only source sequence numbers, preventing extraction from recreating a manually erased memory.
         for (const seq of origins) if (!seqs.has(seq)) db.prepare('INSERT OR IGNORE INTO memory_suppressed VALUES (?)').run(seq);
@@ -36,7 +39,12 @@ export const cleanup: DataCleanup = {
         if (exists('memory_vec')) db.prepare('DELETE FROM memory_vec WHERE id=?').run(id);
         db.prepare('DELETE FROM memory_items WHERE id=?').run(id);
       }
-      db.exec('DELETE FROM memory_recalls');
+      // Deleting messages drops every recall record (they quote summaries of the chat); deleting a memory only removes it.
+      if (seqs.size) db.exec('DELETE FROM memory_recalls'); else for (const id of memoryIds) forgetRecalled(db, id);
+      if (exists('memory_extractions')) {
+        forgetExtractionsOf(db, seqs);
+        for (const id of memoryIds) forgetExtracted(db, id, erasedContents.get(id) ?? []);
+      }
       db.prepare("INSERT INTO memory_meta VALUES ('revision','1') ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT)").run();
     }
     // Only summaries containing an erased message go; a whole conversation takes all of its summaries with it.

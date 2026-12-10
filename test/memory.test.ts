@@ -25,7 +25,7 @@ test('Chinese lexical and native vector retrieval combine globally; edits and de
     db.index(first, vector()); db.index(second, vector(1));
     assert.ok(db.lexical('张三骑车').some(item => item.id === first.id));
     assert.equal(db.semantic(vector())[0]!.id, first.id);
-    assert.ok(db.candidates('自行车', ['user-other'], vector()).some(item => item.id === first.id));
+    assert.ok(db.lexical('自行车').some(item => item.id === first.id));
     db.transaction(() => db.remove(first.id, first.version));
     assert.equal(db.get(first.id), undefined);
     assert.equal(db.lexical('骑行').length, 0);
@@ -175,15 +175,16 @@ test('vector service failure falls back to keywords; queued context includes ear
   } finally { await app.stop(); }
 });
 
-test('a fabricated extraction source never enters memory and does not advance the durable cursor', async () => {
+test('a fabricated extraction source never enters memory; the item is rejected with its reason and the batch moves on', async () => {
   const options = config(); options.chatEnabled = false; options.memory = { ...memoryDefaults, enabled: true };
   const app = await createApp(options, { adapter: new FakeAdapter(), model: new FakeModel(), memoryModel: new FakeModel(async () => ({ role: 'assistant', content: JSON.stringify({ memories: [{ content: '虚构信息', kind: 'event', people: ['200'], sources: [999], importance: 3 }] }) })) });
   try {
     app.ctx.intake.receive(event('真实原文'));
     await (app.ctx.memory as ChatMemory).process();
-    assert.equal(app.ctx.memory.status().extractionError, 'memory_invalid_source');
-    assert.equal(app.ctx.memory.status().processedThrough, 0);
+    assert.equal(app.ctx.memory.status().extractionError, null);
+    assert.equal(app.ctx.memory.status().processedThrough, 1);
     assert.equal((app.ctx.memory.list('') as { items: unknown[] }).items.length, 0);
+    assert.deepEqual((app.ctx.memory as ChatMemory).repository.extractions(1)[0]!.rejected.map(entry => (entry as { reason: string }).reason), ['memory_invalid_source']);
   } finally { await app.stop(); }
 });
 

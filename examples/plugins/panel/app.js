@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const usageNames = { chat: '聊天回复', proactive: '插话判断', memory_extract: '记忆提炼', memory_summary: '聊天摘要', persona_learn: '表达学习',
-  image_description: '图片描述', image_inspect: '重看图片', embedding_recall: '向量检索', embedding_index: '记忆向量入库', embedding_test: '向量连接测试',
+  image_description: '图片描述', image_inspect: '重看图片', embedding_recall: '向量检索', embedding_index: '记忆向量入库', embedding_test: '向量连接测试', decision: '判断模型', rerank: '记忆重排序',
   web_search: '网页搜索', web_fetch: '网页阅读', other: '其他调用' };
 const words = { connected: '已连接', disconnected: '已断开', starting: '启动中', ready: '已就绪', stopping: '停止中', failed: '失败', error: '连接异常',
   completed: '已完成', queued: '等待处理', running: '处理中', sending: '发送中', unknown: '结果未知', expired: '已过期', cancelled: '已取消',
@@ -323,7 +323,7 @@ const settingsErrors = {
   persona_rate_limited: '已达到学习冷却时间或每日上限。', persona_not_enough_messages: '本批用户消息不足，继续聊天后再学习。', persona_catalog_full: '表达习惯已达上限，后续只更新已有习惯。', persona_busy: '正在学习，请稍后刷新。', invalid_persona_result: '本次学习结果未通过检查，原补充保持不变。',
   persona_conflict: '学习补充已有新版本，草稿已保留；请刷新并核对后重试。', invalid_persona_request: '学习补充格式不正确或超过长度上限。', persona_not_found: '找不到这份学习补充。', persona_disabled: '后台学习尚未开启。',
   reminder_not_found: '这条提醒已不存在，请刷新列表。', invalid_reminder_request: '提醒参数不正确。', reminders_unavailable: '定时提醒服务暂时不可用。',
-  memory_conflict: '记忆已更新，请关闭详情重新读取后再修改。', invalid_memory_request: '记忆字段填写不正确，请检查内容、用户ID或有效期。', memory_not_found: '这条记忆已不存在。', memory_disabled: '记忆功能尚未启用，请先在插件配置中开启并应用。', embedding_key_missing: '尚未配置百炼 API Key。', embedding_http_401: '百炼鉴权失败，请检查 API Key 和业务空间地址。', embedding_http_403: '百炼未授权此模型，请检查模型权限和地址。', embedding_http_404: '百炼地址或模型标识不正确。', embedding_network: '向量服务暂时无法连接或请求超时。', settings_conflict: '配置已被其他页面修改，请重新读取后再保存。', settings_busy: '配置正在保存或应用，请稍后重试。',
+  memory_conflict: '记忆已更新，请关闭详情重新读取后再修改。', invalid_memory_request: '记忆字段填写不正确，请检查内容、用户ID或有效期。', memory_not_found: '这条记忆已不存在。', memory_disabled: '记忆功能尚未启用，请先在插件配置中开启并应用。', embedding_key_missing: '尚未配置百炼 API Key。', embedding_http_401: '百炼鉴权失败，请检查 API Key 和业务空间地址。', embedding_http_403: '百炼未授权此模型，请检查模型权限和地址。', embedding_http_404: '百炼地址或模型标识不正确。', embedding_network: '向量服务暂时无法连接或请求超时。', rerank_timeout: '记忆重排序超时，本轮只召回强匹配。', rerank_network: '记忆重排序服务暂时无法连接。', rerank_http_401: '百炼重排序鉴权失败，请检查 API Key。', rerank_http_403: '百炼未授权重排序模型，请检查模型权限。', rerank_http_404: '重排序地址或模型标识不正确。', rerank_invalid_response: '重排序返回格式不正确。', memory_batch_skipped: '有一批聊天连续 3 次整理失败，已跳过。', settings_conflict: '配置已被其他页面修改，请重新读取后再保存。', settings_busy: '配置正在保存或应用，请稍后重试。',
   chat_busy: '小狼正在处理消息，请等回复结束后再应用。已保存的配置不会丢失。', no_pending_settings: '没有需要应用的新配置。',
   invalid_config: '参数不符合范围，请检查表单。', invalid_qq_config: 'QQ 配置不完整或超出范围，请检查。',
   invalid_saved_settings: '配置不符合要求，请检查字段和填写范围。', invalid_secret: '密钥格式不正确，请检查是否包含换行。',
@@ -688,8 +688,8 @@ async function refreshMemory() {
     const data = await get(`/api/memory?${params}`), state = data.status;
     memoryNext = data.next; $('memory-older').disabled = !data.next;
     const vector = state.vectorState === 'ready' ? '混合检索可用' : state.vectorState === 'missing_key' ? '未配置百炼密钥 · 当前仅关键词检索' : '当前使用关键词检索';
-    $('memory-status').textContent = `${state.enabled ? '已启用' : '已停用'} · ${state.total} 条记忆 · ${state.indexed} 已索引 · ${state.segments} 段摘要${state.summary?.working ? ' · 正在整理摘要' : ''}${state.summary?.error ? ` · 摘要出错 ${state.summary.error}` : ''}${state.vectorState === 'ready' ? '' : ` · ${vector}`}${state.processing ? ' · 正在整理聊天' : ''}`;
-    statusError('memory-status', [state.extractionError, state.vectorState === 'error' ? state.vectorError : null]);
+    $('memory-status').textContent = `${state.enabled ? '已启用' : '已停用'} · ${state.total} 条记忆 · ${state.indexed} 已索引 · ${state.segments} 段摘要${state.summary?.working ? ' · 正在整理摘要' : ''}${state.summary?.error ? ` · 摘要出错 ${state.summary.error}` : ''}${state.vectorState === 'ready' ? '' : ` · ${vector}`}${state.rerankState === 'error' ? ' · 重排序暂不可用，只召回强匹配' : ''}${state.processing ? ' · 正在整理聊天' : ''}`;
+    statusError('memory-status', [state.extractionError, state.vectorState === 'error' ? state.vectorError : null, state.rerankState === 'error' ? state.rerankError : null]);
     $('memory-list').replaceChildren(...data.items.map(item => {
       const card = element('button', 'memory-card'); card.type = 'button';
       card.append(element('span', 'badge neutral', item.kind === 'profile' ? '人物资料' : '经历与计划'), element('p', '', item.content), element('small', 'muted', `${item.pinned ? '已置顶 · ' : ''}重要度 ${item.importance} · ${time(item.updated, true)} · ${item.sources.length} 条来源`));

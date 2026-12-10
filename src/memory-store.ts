@@ -2,7 +2,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import * as vec from 'sqlite-vec';
 import type { MemoryConfig } from './memory-config.js';
+import { memoryDefaults } from './memory-config.js';
 import { SegmentRepository } from './memory-segments.js';
+import { createMemoryRecords, extractionRetentionMs, forgetExtracted, forgetRecalled } from './memory-records.js';
 import { Failure } from './errors.js';
 
 export interface MemoryItem {
@@ -15,7 +17,7 @@ export interface MemoryWrite {
   operation?: 'add' | 'update' | 'supersede';
 }
 export interface MemoryVersion { item: MemoryItem; change: 'baseline' | 'add' | 'update' | 'supersede' | 'correct'; usable: boolean }
-import { words, retrievalWords } from './text-terms.js';
+import { words, searchTerms } from './text-terms.js';
 export { words } from './text-terms.js';
 function tokens(text: string): string { return words(text).join(' '); }
 function unpack(row: Record<string, unknown>): MemoryItem {
@@ -58,6 +60,8 @@ export class MemoryRepository {
     // The single rolling summary per session is replaced by segmented summaries, regenerated in the background.
     this.db.exec('DROP TABLE IF EXISTS memory_summaries; DROP TABLE IF EXISTS memory_summary_retries; DROP TABLE IF EXISTS memory_compactions;');
     this.segments = new SegmentRepository(this.db);
+    createMemoryRecords(this.db);
+    this.db.prepare('DELETE FROM memory_extractions WHERE created<?').run(Date.now() - extractionRetentionMs);
     try {
       vec.load(this.db);
       const fingerprint = createHash('sha256').update(JSON.stringify([config.embeddingBaseUrl, config.embeddingModel, config.embeddingDimensions])).digest('hex');
@@ -108,46 +112,34 @@ export class MemoryRepository {
       .all(before, kind, kind, query, query, query, limit);
     return rows.map(unpack);
   }
-  lexical(query: string, limit = 30): MemoryItem[] {
-    const search = retrievalWords(query).slice(0, 40).map(w => `"${w.replaceAll('"', '""')}"`).join(' OR ');
+  /** Keyword lane: memories matching any of the terms, best bm25 first (bm25 is negative; lower is better). */
+  lexicalMatches(terms: string[], limit = 30): { item: MemoryItem; bm25: number }[] {
+    const search = terms.slice(0, 40).map(w => `"${w.replaceAll('"', '""')}"`).join(' OR ');
     if (!search) return [];
-    return this.db.prepare(`SELECT m.* FROM memory_fts f JOIN memory_items m ON m.id=f.id WHERE memory_fts MATCH ? AND m.deleted=0 ORDER BY bm25(memory_fts) LIMIT ?`).all(search, limit).map(unpack);
+    return this.db.prepare(`SELECT m.*, bm25(memory_fts) AS rank FROM memory_fts f JOIN memory_items m ON m.id=f.id WHERE memory_fts MATCH ? AND m.deleted=0 ORDER BY rank LIMIT ?`)
+      .all(search, limit).map(row => ({ item: unpack(row), bm25: Number(row.rank) }));
   }
+  lexical(query: string, limit = 30): MemoryItem[] { return this.lexicalMatches(searchTerms(query), limit).map(match => match.item); }
   semantic(vector: number[], limit = 30): MemoryItem[] {
     return this.semanticMatches(vector, limit).map(match => match.item);
   }
-  private semanticMatches(vector: number[], limit = 30): { item: MemoryItem; similarity: number }[] {
+  /** Vector lane: nearest memories by cosine similarity, at least `floor`. */
+  semanticMatches(vector: number[], limit = 30, floor = this.config.recallMinSimilarity ?? memoryDefaults.recallMinSimilarity!): { item: MemoryItem; similarity: number }[] {
     if (this.vectorError) return [];
     const rows = this.db.prepare('SELECT id,distance FROM memory_vec WHERE embedding MATCH ? AND k=? ORDER BY distance').all(new Uint8Array(new Float32Array(vector).buffer), limit);
     return rows.flatMap(row => {
       const similarity = 1 - Number(row.distance), item = this.get(String(row.id));
-      return item && similarity >= (this.config.recallMinSimilarity ?? 0.55) ? [{ item, similarity }] : [];
+      return item && similarity >= floor ? [{ item, similarity }] : [];
     });
   }
-  candidates(query: string, people: string[], vector?: number[], purpose: 'recall' | 'extraction' = 'recall'): MemoryItem[] {
-    const primary = query.split('\n')[0] ?? '', primaryWords = new Set(retrievalWords(primary));
-    const lexical = this.lexical(query), semantic = retrievalWords(query).length && vector ? this.semanticMatches(vector) : [];
-    const semanticScores = new Map(semantic.map(match => [match.item.id, match.similarity]));
-    const profiles = this.db.prepare(`SELECT * FROM memory_items WHERE deleted=0 AND (kind='profile' OR ?='extraction') AND
-      (pinned=1 OR EXISTS(SELECT 1 FROM json_each(memory_items.people) p JOIN json_each(?) wanted ON p.value=wanted.value))
-      ORDER BY pinned DESC,importance DESC,updated DESC LIMIT 15`).all(purpose, JSON.stringify([...new Set(people)])).map(unpack);
-    const pinned = this.db.prepare('SELECT * FROM memory_items WHERE deleted=0 AND pinned=1 ORDER BY importance DESC LIMIT 10').all().map(unpack);
-    // Being the speaker's profile is a ranking hint, not permission to inject every fact about them.
-    const profileQuestion = purpose === 'extraction' || /我是谁|我叫|关于我|我的(?:资料|偏好|情况)|你(?:还)?(?:记得|知道|了解)我|who am i|what.*(?:about me|my preferences)/i.test(primary);
-    const scores = new Map<string, { item: MemoryItem; score: number }>();
-    for (const [weight, items] of [[1, lexical], [1, semantic.map(match => match.item)], [0.45, profileQuestion ? profiles : []], [0.6, pinned]] as const) items.forEach((item, i) => {
-      if (item.validUntil && Date.parse(item.validUntil) < Date.now()) return;
-      const age = Math.max(0, (Date.now() - item.updated) / 86400000);
-      const decay = item.pinned || item.importance >= 4 ? 1 : 1 / (1 + age / 90);
-      const overlap = retrievalWords(item.content).filter(term => primaryWords.has(term)).length;
-      const strength = semanticScores.get(item.id);
-      const bonus = 1 + item.importance * 0.06 + (item.people.some(p => people.includes(p)) ? 0.15 : 0)
-        + (overlap ? Math.min(0.6, overlap * 0.2) : 0) + (strength === undefined ? 0 : Math.max(0, strength - 0.55));
-      const old = scores.get(item.id);
-      scores.set(item.id, { item, score: (old?.score ?? 0) + weight / (60 + i + 1) * bonus * decay });
-    });
-    return [...scores.values()].sort((a, b) => b.score - a.score).slice(0, this.config.recallLimit).map(x => x.item);
+  /** Profiles of these people, most important first. */
+  profiles(people: string[], limit = 15, kinds: MemoryItem['kind'][] = ['profile']): MemoryItem[] {
+    if (!people.length) return [];
+    return this.db.prepare(`SELECT * FROM memory_items WHERE deleted=0 AND kind IN (SELECT value FROM json_each(?)) AND
+      EXISTS(SELECT 1 FROM json_each(memory_items.people) p JOIN json_each(?) wanted ON p.value=wanted.value) ORDER BY importance DESC,updated DESC LIMIT ?`)
+      .all(JSON.stringify(kinds), JSON.stringify([...new Set(people)]), limit).map(unpack);
   }
+  pinned(limit = 10): MemoryItem[] { return this.db.prepare('SELECT * FROM memory_items WHERE deleted=0 AND pinned=1 ORDER BY importance DESC LIMIT ?').all(limit).map(unpack); }
   write(input: MemoryWrite, manual = false): MemoryItem | undefined {
     if (!manual && (input.sources.some(seq => this.suppressed(seq)) || this.db.prepare('SELECT content FROM memory_forgotten').all().some(row => similar(input.content, String(row.content))))) return;
     const old = input.id ? this.get(input.id) : undefined;
@@ -179,8 +171,10 @@ export class MemoryRepository {
     }
     this.db.prepare('UPDATE memory_versions SET usable=0 WHERE memory_id=?').run(item.id);
     this.db.prepare('DELETE FROM memory_version_fts WHERE id=?').run(item.id);
-    this.db.exec('DELETE FROM memory_recalls');
+    this.forgetMemory(item.id, [item, ...this.versions(item.id, undefined, Number.MAX_SAFE_INTEGER, true).map(entry => entry.item)].map(entry => entry.content));
   }
+  /** Scrubs a memory's copies from the recall and extraction records. */
+  private forgetMemory(id: string, contents: string[]): void { forgetRecalled(this.db, id); forgetExtracted(this.db, id, contents); }
   remove(id: string, version: number): void {
     const item = this.get(id);
     if (!item) throw new Failure('memory_not_found');
@@ -190,12 +184,22 @@ export class MemoryRepository {
       for (const seq of version.sources) this.db.prepare('INSERT OR IGNORE INTO memory_suppressed VALUES (?)').run(seq);
       this.db.prepare('DELETE FROM memory_forgotten WHERE content=?').run(version.content);
     }
-    this.db.exec("PRAGMA secure_delete=ON; INSERT INTO memory_fts(memory_fts,rank) VALUES('secure-delete',1); INSERT INTO memory_version_fts(memory_version_fts,rank) VALUES('secure-delete',1); DELETE FROM memory_recalls");
+    this.db.exec("PRAGMA secure_delete=ON; INSERT INTO memory_fts(memory_fts,rank) VALUES('secure-delete',1); INSERT INTO memory_version_fts(memory_version_fts,rank) VALUES('secure-delete',1)");
+    this.forgetMemory(id, previous.map(entry => entry.content));
     this.db.prepare('DELETE FROM memory_items WHERE id=?').run(id);
     this.db.prepare('DELETE FROM memory_fts WHERE id=?').run(id);
     this.db.prepare('DELETE FROM memory_versions WHERE memory_id=?').run(id);
     this.db.prepare('DELETE FROM memory_version_fts WHERE id=?').run(id);
     if (!this.vectorError) this.db.prepare('DELETE FROM memory_vec WHERE id=?').run(id);
+  }
+  /** One extraction batch: the model's raw output, what was written and what was rejected with the reason. */
+  extraction(entry: { first: number; last: number; raw?: string; accepted?: unknown[]; rejected?: unknown[]; error?: string }): void {
+    this.db.prepare('INSERT INTO memory_extractions(created,first_seq,last_seq,raw,accepted,rejected,error) VALUES (?,?,?,?,?,?,?)')
+      .run(Date.now(), entry.first, entry.last, entry.raw ?? null, JSON.stringify(entry.accepted ?? []), JSON.stringify(entry.rejected ?? []), entry.error ?? null);
+  }
+  extractions(limit = 20): { created: number; first: number; last: number; accepted: unknown[]; rejected: unknown[]; error: string | null }[] {
+    return this.db.prepare('SELECT created,first_seq,last_seq,accepted,rejected,error FROM memory_extractions ORDER BY id DESC LIMIT ?').all(limit)
+      .map(row => ({ created: Number(row.created), first: Number(row.first_seq), last: Number(row.last_seq), accepted: JSON.parse(String(row.accepted)), rejected: JSON.parse(String(row.rejected)), error: row.error === null ? null : String(row.error) }));
   }
   pending(limit = 10): MemoryItem[] { return this.db.prepare('SELECT * FROM memory_items WHERE deleted=0 AND indexed=0 ORDER BY updated LIMIT ?').all(limit).map(unpack); }
   index(item: MemoryItem, vector: number[]): void {
