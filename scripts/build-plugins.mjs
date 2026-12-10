@@ -69,7 +69,7 @@ export const apply = (ctx, settings) => {
 }`;
   }
   const schema = id === 'xiaolang-memory' ? memory.memorySchema : id === 'xiaolang-persona' ? persona.personaSchema : tooling.toolingSections[id] ? tooling.toolingSchemas[tooling.toolingSections[id]] : undefined;
-  const cleanup = ['xiaolang-memory','xiaolang-persona','xiaolang-reminders'].includes(id) ? './impl/' + id.replace('xiaolang-','') + '-cleanup.js' : undefined;
+  const cleanup = ['xiaolang-memory','xiaolang-persona','xiaolang-reminders','xiaolang-trigger'].includes(id) ? './impl/' + id.replace('xiaolang-','') + '-cleanup.js' : undefined;
   if (cleanup) await graph(id.replace('xiaolang-','') + '-cleanup.js', join(directory, 'impl'), true);
   const owner = await import(new URL('../dist/src/' + entry, import.meta.url));
   const panel = owner.xiaolangPanel;

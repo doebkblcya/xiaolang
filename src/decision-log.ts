@@ -33,6 +33,15 @@ export class DecisionLog {
         JSON.stringify({ features: input.features, answers: input.answers, reason: input.reason }), input.score ?? null, input.decision);
     return id;
   }
+  /** The newest decision about one subject. */
+  find(purpose: string, session: string, subject: string): { id: string; decision: string } | undefined {
+    const row = this.db.prepare('SELECT id,decision FROM decisions WHERE purpose=? AND session=? AND subject=? ORDER BY created DESC LIMIT 1').get(purpose, session, subject);
+    return row ? { id: String(row.id), decision: String(row.decision) } : undefined;
+  }
+  /** Decisions of one purpose made since a time, for daily caps. */
+  count(purpose: string, since: number): number {
+    return Number(this.db.prepare('SELECT COUNT(*) count FROM decisions WHERE purpose=? AND created>=?').get(purpose, since)!.count);
+  }
   /** One outcome per label; a later observation of the same label replaces the earlier one. */
   outcome(decision: string, label: string, value?: number, detail?: Fields): void {
     this.db.prepare('INSERT OR REPLACE INTO decision_outcomes(decision,label,value,detail,created) VALUES (?,?,?,?,?)')

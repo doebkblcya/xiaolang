@@ -200,6 +200,8 @@
           <label class="field">判断参考的最近记录数<input name="historyMessages" type="number" min="5" max="100" required></label>
           <label class="field">每分钟参与上限<input name="maxRepliesPerMinute" type="number" min="1" max="30" required></label>
         </div>
+        <label class="switch-line"><span><strong>影子判断（只记录）</strong><small class="muted">用判断模型给每条候选打分并记录，与现行判断对比；不会因此发言。每条候选约 3 次判断请求，记为“判断模型”用量。</small></span><input name="proactiveShadow" type="checkbox"></label>
+        <label class="field">影子判断每日上限（条候选）<input name="shadowMaxPerDay" type="number" min="0" max="5000" required></label>
 
         <div class="form-footer"><p id="trigger-settings-message" role="status" class="muted">保存后应用配置生效。</p><div class="form-actions"><button class="secondary" type="button" data-reload-settings="trigger">重置</button><button class="primary" type="submit">保存</button></div></div>
       </form>

@@ -385,6 +385,8 @@ function fillSettings(data, sections = ['model', 'qq', 'trigger']) {
       formValue(form, 'proactiveThinking', values.proactive.thinking ?? 'off');
       formValue(form, 'proactiveGroups', values.proactive.excludedGroupIds.join('\n'));
       for (const name of ['activeSeconds', 'idleSeconds', 'idleMessages', 'historyMessages', 'maxRepliesPerMinute']) formValue(form, name, values.proactive[name]);
+      form.elements.namedItem('proactiveShadow').checked = values.proactive.shadow === true;
+      formValue(form, 'shadowMaxPerDay', values.proactive.shadowMaxPerDay ?? 300);
       for (const control of form.elements) control.disabled = values.supported === false;
       $('trigger-provider').textContent = values.supported === false ? '使用外部替换插件' : '内置默认插件';
       formMessage(section, values.supported === false ? '使用外部触发配置' : '');
@@ -430,7 +432,10 @@ for (const section of ['model', 'qq', 'trigger']) {
     else value = { privateReply: form.elements.namedItem('privateReply').checked, groupMention: form.elements.namedItem('groupMention').checked, groupReply: form.elements.namedItem('groupReply').checked,
       groupKeywords: form.elements.namedItem('groupKeywords').checked, words: [...new Set(lines(control('words')))],
       proactive: { enabled: form.elements.namedItem('proactiveEnabled').checked, thinking: control('proactiveThinking'), excludedGroupIds: [...new Set(lines(control('proactiveGroups')))],
-        ...Object.fromEntries(['activeSeconds', 'idleSeconds', 'idleMessages', 'historyMessages', 'maxRepliesPerMinute'].map(name => [name, Number(control(name))])) } };
+        ...Object.fromEntries(['activeSeconds', 'idleSeconds', 'idleMessages', 'historyMessages', 'maxRepliesPerMinute'].map(name => [name, Number(control(name))])),
+        shadow: form.elements.namedItem('proactiveShadow').checked, shadowMaxPerDay: Number(control('shadowMaxPerDay')),
+        // Policy coefficients have no form yet; keep what is saved.
+        ...(settings.trigger?.proactive?.policy ? { policy: settings.trigger.proactive.policy } : {}) } };
     const button = form.querySelector('button[type="submit"]'); button.disabled = true;
     try {
       const result = await settingsRequest(`/api/settings/${section}`, { revision: settings.revision, value, ...(section === 'trigger' ? {} : { secret: control('secret') }) });

@@ -1,5 +1,7 @@
 import type { Config } from './config.js';
 import type { ThinkingLevel } from './contracts.js';
+import type { ProactivePolicy } from './proactive-policy.js';
+import { proactivePolicySchema } from './proactive-policy.js';
 export interface ProactiveSettings {
   enabled: boolean;
   excludedGroupIds: string[];
@@ -9,13 +11,20 @@ export interface ProactiveSettings {
   historyMessages: number;
   maxRepliesPerMinute: number;
   thinking?: ThinkingLevel;
+  /** Shadow-run the scored policy next to the current judgement (records only, never replies). */
+  shadow?: boolean;
+  /** Candidates scored by the shadow run per Beijing day. */
+  shadowMaxPerDay?: number;
+  /** Coefficients of the scored policy; see src/proactive-policy.ts. */
+  policy?: Partial<{ value: number[]; cost: Partial<ProactivePolicy['cost']>; threshold: Partial<ProactivePolicy['threshold']> }>;
 }
 export const proactiveDefaults: ProactiveSettings = {
   enabled: false, excludedGroupIds: [], activeSeconds: 60, idleSeconds: 60,
-  idleMessages: 20, historyMessages: 30, maxRepliesPerMinute: 6, thinking: 'off',
+  idleMessages: 20, historyMessages: 30, maxRepliesPerMinute: 6, thinking: 'off', shadow: false, shadowMaxPerDay: 300,
 };
+const optional = new Set(['thinking', 'shadow', 'shadowMaxPerDay', 'policy']);
 export const proactiveSchema = {
-  type: 'object', additionalProperties: false, required: Object.keys(proactiveDefaults).filter(key => key !== 'thinking'), properties: {
+  type: 'object', additionalProperties: false, required: Object.keys(proactiveDefaults).filter(key => !optional.has(key)), properties: {
     enabled: { type: 'boolean' },
     excludedGroupIds: { type: 'array', maxItems: 1000, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 512 } },
     activeSeconds: { type: 'integer', minimum: 10, maximum: 1800 },
@@ -24,6 +33,9 @@ export const proactiveSchema = {
     historyMessages: { type: 'integer', minimum: 5, maximum: 100 },
     maxRepliesPerMinute: { type: 'integer', minimum: 1, maximum: 30 },
     thinking: { enum: ['off', 'low', 'high', 'max'] },
+    shadow: { type: 'boolean' },
+    shadowMaxPerDay: { type: 'integer', minimum: 0, maximum: 5000 },
+    policy: proactivePolicySchema,
   },
 };
 
