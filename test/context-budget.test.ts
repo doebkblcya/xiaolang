@@ -25,8 +25,29 @@ test('history is trimmed by tokens while preserving the latest complete user/ass
   assert.ok(current);
   const recent = [{ role: 'user' as const, content: '最近的问题' }, { role: 'assistant' as const, content: '最近的回答' }];
   const history = [{ role: 'user' as const, content: '很早的消息'.repeat(5000) }, ...recent];
-  const result = assemble('人设', history, current, 500, 0, measure);
-  assert.deepEqual(result.slice(1, -1), recent);
+  const { messages } = assemble(current, { instructions: '人设', history, historySeqs: [1, 2, 3] }, 500, 0, measure);
+  assert.match(messages[1]!.content!, /第 1–1 条聊天尚未整理进摘要，本轮已省略/);
+  assert.deepEqual(messages.slice(2, -1), recent);
+});
+
+test('the plan keeps the newest raw history first, then summaries newest-first, then recall within its cap, then older history', () => {
+  const current = normalize(event('现在'), { platform: 'mock', account: '123456789' }, [])!;
+  const history = Array.from({ length: 6 }, (_, i) => ({ role: 'user' as const, content: `原文${i + 1}` + '字'.repeat(40) }));
+  const segments = [{ id: 's1', from: 1, through: 10, text: '早期摘要' + '甲'.repeat(40) }, { id: 's2', from: 11, through: 20, text: '近期摘要' + '乙'.repeat(40) }];
+  const recall = [{ id: 'm1', text: '记忆一' + '丙'.repeat(40) }, { id: 'm2', text: '记忆二' }];
+  const measure = (value: unknown) => JSON.stringify(value).length;
+  const context = { instructions: '规则', history, historySeqs: [21, 22, 23, 24, 25, 26], segments, recall, minimumHistory: 2, recallTokens: 30 };
+  const roomy = assemble(current, context, 100000, 0, measure);
+  assert.deepEqual(roomy.plan.sections.recall!.keys, ['m2'], 'a memory over the recall cap is skipped, a smaller one still fits');
+  assert.equal(roomy.messages.length, 1 + 1 + 6 + 1);
+  assert.ok(roomy.messages[1]!.content!.indexOf('早期摘要') < roomy.messages[1]!.content!.indexOf('近期摘要'), 'segments are shown oldest first');
+  assert.deepEqual(roomy.plan.sections.recent!.keys, ['26', '25']);
+  const fixed = measure(roomy.messages[0]) + measure(assemble(current, { ...context, history: [], segments: [], recall: [] }, 100000, 0, measure).messages.at(-1)) + 64;
+  const tight = assemble(current, context, fixed + 2 * measure([history[0]]) + measure(segments[1]!.text) + 64 + 20, 0, measure);
+  assert.deepEqual(tight.plan.sections.summary!.keys, ['s2'], 'the newest segment wins when only one fits');
+  assert.deepEqual(tight.plan.sections.older!.keys, []);
+  assert.match(tight.messages[1]!.content!, /更早的聊天摘要因长度限制本轮省略[\s\S]*近期摘要[\s\S]*第 21–24 条聊天尚未整理进摘要/);
+  assert.deepEqual(tight.messages.slice(2, -1).map(message => message.content), [history[4]!.content, history[5]!.content]);
 });
 
 test('stable rules and history precede changing recall and runtime data without losing prompt budget accounting', async () => {
@@ -48,9 +69,9 @@ test('stable rules and history precede changing recall and runtime data without 
     assert.equal(first.at(-1)!.images, undefined);
   } finally { await app.stop(); }
   const current = normalize(event('当前问题'), { platform: 'mock', account: '123456789' }, [])!;
-  const result = assemble('固定规则', [{ role: 'user', content: '历史问题' }, { role: 'assistant', content: '历史回答' }], current, 3000, 0, undefined, undefined,
-    { summary: '前情摘要', references: '本轮记忆', current: '本轮状态' });
+  const { messages: result } = assemble(current, { instructions: '固定规则', history: [{ role: 'user', content: '历史问题' }, { role: 'assistant', content: '历史回答' }],
+    segments: [{ id: 's', from: 1, through: 2, text: '前情摘要' }], references: '本轮记忆', current: '本轮状态' }, 3000, 0);
   assert.match(result[1]!.content!, /前情摘要/); assert.equal(result[2]!.content, '历史问题');
   assert.ok(result.at(-1)!.content!.indexOf('本轮记忆') < result.at(-1)!.content!.indexOf('当前问题'));
-  assert.throws(() => assemble('规则', [], current, 100, 0, undefined, undefined, { summary: '长'.repeat(500) }), /input_too_long/);
+  assert.throws(() => assemble(current, { instructions: '规则', history: [], current: '长'.repeat(500) }, 100, 0), /input_too_long/);
 });

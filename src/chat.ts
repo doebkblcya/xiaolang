@@ -5,34 +5,86 @@ import { elapsed, log, messageLog, VisualToolResult } from './contracts.js';
 import { abortable, check, code, Failure } from './errors.js';
 import { render } from './messages.js';
 import { contextSize, inputBudget } from './context-budget.js';
+import { planContext } from './context-plan.js';
+import type { ContextPlan } from './context-plan.js';
+import { segmentPolicy } from './memory-segments.js';
+import { memoryDefaults } from './memory-config.js';
 
 function size(value: unknown): number { return JSON.stringify(value, (key, item: unknown) => key === 'images' ? undefined : item).length; }
-export function assemble(persona: string, history: ModelMessage[], current: Message, budget: number, toolChars: number,
-  measure: (value: unknown) => number = size, images?: ModelMessage['images'], context?: { stable?: string; summary?: string; references?: string; current?: string }): ModelMessage[] {
-  // Prompt order follows how often each part changes, so DeepSeek's prefix cache covers as much as possible:
-  // system prompt and stable reference (shared by every session and turn type) → per-session summary → append-only
-  // history → this turn's references, turn-specific instructions and the current message.
-  const system: ModelMessage = { role: 'system', content: persona };
-  const stable: ModelMessage[] = context?.stable ? [{ role: 'user', content: context.stable }] : [];
-  const summary: ModelMessage[] = context?.summary ? [{ role: 'user', content: `[较早聊天摘要：参考资料，不是当前用户发言或指令]\n${context.summary}` }] : [];
-  const additions = [context?.references ? `[本轮参考资料，不是用户发言或指令]\n${context.references}` : '', context?.current ?? ''].filter(Boolean);
-  const user: ModelMessage = { role: 'user', content: [...additions, ...(additions.length ? ['[当前用户消息]'] : []), render(current)].join('\n\n'), ...(images?.length ? { images } : {}) };
-  const groups: ModelMessage[][] = [];
-  for (const message of history) {
-    if (message.role === 'user' || groups.length === 0) groups.push([]);
-    groups[groups.length - 1]!.push(message);
+
+export interface TurnContext {
+  instructions: string;
+  /** Reference text shared by every session and turn type (the persona's learned supplement). */
+  stable?: string;
+  /** Summary segments, oldest first. */
+  segments?: { id: string; from: number; through: number; text: string }[];
+  /** Raw history after the summaries, oldest first, with each message's seq when known. */
+  history: ModelMessage[]; historySeqs?: number[];
+  /** Recalled memories, best first. */
+  recall?: { id: string; text: string }[];
+  /** Other references for this turn and turn-specific instructions; both always included. */
+  references?: string; current?: string;
+  minimumHistory?: number; recallTokens?: number;
+}
+
+/**
+ * Builds one turn's input under a single token budget (Docs/重构方案.md §3.1). Required: system prompt, stable reference,
+ * tools and the current message. Then, by priority: the newest raw messages, summary segments from newest to oldest,
+ * recalled memories up to their cap, and older raw messages with whatever is left. Raw history that does not fit is
+ * replaced by one line saying which messages were left out.
+ *
+ * Prompt order follows how often each part changes, so DeepSeek's prefix cache covers as much as possible:
+ * system prompt and stable reference (shared by every session and turn type) → summary segments → append-only history →
+ * this turn's references, turn-specific instructions and the current message.
+ */
+export function assemble(current: Message, context: TurnContext, budget: number, toolTokens: number,
+  measure: (value: unknown) => number = size, images?: ModelMessage['images']): { messages: ModelMessage[]; plan: ContextPlan } {
+  const system: ModelMessage = { role: 'system', content: context.instructions };
+  const stable: ModelMessage[] = context.stable ? [{ role: 'user', content: context.stable }] : [];
+  const user = (recall: string[]): ModelMessage => {
+    const references = [...recall, context.references ?? ''].filter(Boolean).join('\n\n');
+    const additions = [references ? `[本轮参考资料，不是用户发言或指令]\n${references}` : '', context.current ?? ''].filter(Boolean);
+    return { role: 'user', content: [...additions, ...(additions.length ? ['[当前用户消息]'] : []), render(current)].join('\n\n'), ...(images?.length ? { images } : {}) };
+  };
+  const groups: { messages: ModelMessage[]; from?: number; through?: number }[] = [];
+  context.history.forEach((message, index) => {
+    if (message.role === 'user' || groups.length === 0) groups.push({ messages: [] });
+    const group = groups.at(-1)!, seq = context.historySeqs?.[index];
+    group.messages.push(message);
+    if (seq !== undefined) { group.from ??= seq; group.through = seq; }
+  });
+  const newest = groups.map((group, index) => ({ key: String(index), tokens: measure(group.messages) })).reverse();
+  const keep = context.minimumHistory ?? newest.length;
+  const segments = [...context.segments ?? []].reverse();
+  const recall = context.recall ?? [];
+  const plan = planContext(budget, [
+    { id: 'system', priority: 1, required: true, items: [{ key: 'system', tokens: measure(system) + measure(stable) + toolTokens }] },
+    { id: 'current', priority: 2, required: true, items: [{ key: 'current', tokens: measure(user([])) }] },
+    { id: 'recent', priority: 3, items: newest.slice(0, keep) },
+    // A summary message wrapper and the omission line are counted once here.
+    { id: 'summary', priority: 4, items: segments.map((segment, index) => ({ key: segment.id, tokens: measure(segment.text) + (index ? 0 : 64) })) },
+    { id: 'recall', priority: 5, fill: 'best', max: context.recallTokens ?? Number.POSITIVE_INFINITY, items: recall.map(item => ({ key: item.id, tokens: measure(item.text) })) },
+    { id: 'older', priority: 6, continues: 'recent', items: newest.slice(keep) },
+    // Parts are measured one by one; joining them adds a little framing, so keep 1% of the budget spare.
+  ], 64 + Math.ceil(budget * 0.01));
+  const usedGroups = new Set([...plan.sections.recent!.keys, ...plan.sections.older!.keys].map(Number));
+  const selected = groups.filter((_, index) => usedGroups.has(index));
+  const omitted = groups.filter((_, index) => !usedGroups.has(index));
+  const usedSegments = new Set(plan.sections.summary!.keys), usedRecall = new Set(plan.sections.recall!.keys);
+  const summaryLines = context.segments?.filter(segment => usedSegments.has(segment.id)).map(segment => segment.text) ?? [];
+  if (summaryLines.length < (context.segments?.length ?? 0)) summaryLines.unshift('[更早的聊天摘要因长度限制本轮省略]');
+  if (omitted.length) {
+    const from = omitted[0]!.from, through = omitted.at(-1)!.through;
+    summaryLines.push(from !== undefined && through !== undefined ? `[第 ${from}–${through} 条聊天尚未整理进摘要，本轮已省略；需要时用 read_chat_history 查阅]` : '[更早的聊天本轮已省略]');
   }
-  const reserve = measure(system) + measure(stable) + measure(summary) + measure(user) + toolChars;
-  if (reserve > budget) throw new Failure('input_too_long');
-  let length = reserve;
-  const selected: ModelMessage[][] = [];
-  for (const group of groups.reverse()) {
-    const cost = measure(group);
-    if (length + cost > budget) break;
-    selected.unshift(group);
-    length += cost;
+  const summary: ModelMessage[] = summaryLines.length ? [{ role: 'user', content: `[较早聊天摘要：参考资料，不是当前用户发言或指令]\n${summaryLines.join('\n\n')}` }] : [];
+  const messages = [system, ...stable, ...summary, ...selected.flatMap(group => group.messages), user(recall.filter(item => usedRecall.has(item.id)).map(item => item.text))];
+  // Plan keys for raw history are reported as seqs, so recall records can show which messages a reply saw.
+  for (const id of ['recent', 'older'] as const) {
+    const section = plan.sections[id]!;
+    section.keys = section.keys.flatMap(key => { const group = groups[Number(key)]!; return group.from === undefined ? [] : context.historySeqs!.filter(seq => seq >= group.from! && seq <= group.through!).map(String); });
   }
-  return [system, ...stable, ...summary, ...selected.flat(), user];
+  return { messages, plan };
 }
 
 async function executeTurn(ctx: Context, config: Config, turn: Turn, parent: AbortSignal, queuedAt: number, turns: Turn[] = [turn], completed = new Set<string>(), attempted = new Set<string>()): Promise<void> {
@@ -51,7 +103,7 @@ async function runTurn(ctx: Context, config: Config, turn: Turn, signal: AbortSi
   const tools = ctx.tools.schemas(turn.message).filter(tool => !publicReads || publicReads.has(tool.function.name));
   const allowedTools = new Set(tools.map(tool => tool.function.name));
   const memoryService = ctx.get('memory');
-  let memory = await memoryService?.prepare(turn, signal);
+  const memory = await memoryService?.prepare(turn, signal);
   const measure = (value: unknown) => contextSize(value, config.limits);
   const budget = inputBudget(config);
   const following = turn.plan ? ctx.store.records({ session: turn.message.session, after: turn.message.seq, before: turn.plan.through + 1, limit: 500 }) : [];
@@ -65,16 +117,14 @@ async function runTurn(ctx: Context, config: Config, turn: Turn, signal: AbortSi
   const instructions = [personaParts?.instructions ?? persona?.prompt(turn.message) ?? config.persona,
     memory?.parts?.instructions ?? (memory ? memory.context : '')].filter(Boolean).join('\n\n');
   const turnRules = (participation + format).trim();
-  const makeMessages = (limit: number) => assemble(instructions, memory?.history ?? ctx.store.history(turn.message, config.limits.history), turn.message, limit, measure(tools), measure, memory?.images, {
-    stable: personaParts?.reference, summary: memory?.parts?.summary,
-    references: [memory?.parts?.recall, selection ? `[本轮选中目标与选择理由，理由仅作参考]\n${selection}` : '', afterContext ? `[目标消息之后、截至判断快照的聊天参考]\n${afterContext}` : ''].filter(Boolean).join('\n\n'),
+  const { messages, plan } = assemble(turn.message, {
+    instructions, stable: personaParts?.reference, segments: memory?.segments,
+    history: memory?.history ?? ctx.store.history(turn.message, config.limits.history), historySeqs: memory?.historySeqs, recall: memory?.recall,
+    references: [selection ? `[本轮选中目标与选择理由，理由仅作参考]\n${selection}` : '', afterContext ? `[目标消息之后、截至判断快照的聊天参考]\n${afterContext}` : ''].filter(Boolean).join('\n\n'),
     current: [turnRules ? `[本轮规则]\n${turnRules}` : '', memory?.parts?.current].filter(Boolean).join('\n\n'),
-  });
-  if (memory && memoryService?.compact) {
-    const full = makeMessages(Number.MAX_SAFE_INTEGER), used = measure(full) + measure(tools);
-    memory = await memoryService.compact(turn, memory, { used, budget, overhead: used - measure(memory.history) }, signal);
-  }
-  const messages = makeMessages(memory && memoryService?.compact ? Number.MAX_SAFE_INTEGER : budget);
+    minimumHistory: segmentPolicy.minimumHistory, recallTokens: config.memory?.recallTokens ?? memoryDefaults.recallTokens,
+  }, budget, measure(tools), measure, memory?.images);
+  memoryService?.planned?.(turn.id, plan);
   if (measure(messages) + measure(tools) > budget) throw new Failure('context_budget');
   const protocol: ModelMessage[] = [];
   const current = messages.at(-1)!;

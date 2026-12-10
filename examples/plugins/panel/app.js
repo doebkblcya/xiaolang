@@ -265,6 +265,11 @@ async function openDetail(id) {
     }
     try { const recall = await get(`/api/memory-recalls/${encodeURIComponent(detail.plan?.id ?? id)}`);
       if (selected === id && (recall.items?.length || recall.summary)) body.append(detailSection('本轮使用的记忆与摘要', [recall.summary ? `摘要：${recall.summary}` : '', ...(recall.items ?? []).map(item => `${item.content}\n记忆 ${item.id} · 来源 ${item.sources.join(', ')}`)].filter(Boolean).join('\n\n')));
+      if (selected === id && recall.plan) {
+        const names = { system: '系统提示与工具', current: '当前消息', recent: '最近原文', summary: '摘要分段', recall: '召回记忆', older: '更早原文' };
+        body.append(detailSection('本轮输入分配', [`合计 ${numberText(recall.plan.used)} / ${numberText(recall.plan.budget)} Token`,
+          ...Object.entries(recall.plan.sections).map(([key, section]) => `${names[key] ?? key}：${numberText(section.tokens)} Token${section.dropped ? ` · 放不下 ${section.dropped} 项` : ''}`)].join('\n')));
+      }
     } catch { /* Older server versions may not expose memories. */ }
     if (detail.tools.length) body.append(detailSection('工具调用', detail.tools.map(tool => `${tool.name} · ${words[tool.state] ?? tool.state}`).join('\n')));
     try {
@@ -678,7 +683,7 @@ async function refreshMemory() {
     const data = await get(`/api/memory?${params}`), state = data.status;
     memoryNext = data.next; $('memory-older').disabled = !data.next;
     const vector = state.vectorState === 'ready' ? '混合检索可用' : state.vectorState === 'missing_key' ? '未配置百炼密钥 · 当前仅关键词检索' : '当前使用关键词检索';
-    $('memory-status').textContent = `${state.enabled ? '已启用' : '已停用'} · ${state.total} 条记忆 · ${state.indexed} 已索引 · ${state.summaries} 份摘要${state.vectorState === 'ready' ? '' : ` · ${vector}`}${state.processing ? ' · 正在整理聊天' : ''}`;
+    $('memory-status').textContent = `${state.enabled ? '已启用' : '已停用'} · ${state.total} 条记忆 · ${state.indexed} 已索引 · ${state.segments} 段摘要${state.summary?.working ? ' · 正在整理摘要' : ''}${state.summary?.error ? ` · 摘要出错 ${state.summary.error}` : ''}${state.vectorState === 'ready' ? '' : ` · ${vector}`}${state.processing ? ' · 正在整理聊天' : ''}`;
     statusError('memory-status', [state.extractionError, state.vectorState === 'error' ? state.vectorError : null]);
     $('memory-list').replaceChildren(...data.items.map(item => {
       const card = element('button', 'memory-card'); card.type = 'button';
@@ -1018,24 +1023,23 @@ async function openConversationSummary(item) {
     if (version !== summaryRequest) return;
     root.replaceChildren();
     if (!data.available) { root.append(element('p', 'muted', '聊天与记忆插件未提供摘要')); return; }
-    const status = [!data.enabled ? '当前未启用' : '', data.updating ? '正在更新' : ''].filter(Boolean);
+    const status = [!data.enabled ? '当前未启用' : '', data.working ? '正在整理' : ''].filter(Boolean);
     if (status.length) root.append(element('p', 'muted', status.join(' · ')));
-    if (!data.summary) root.append(element('p', 'empty', '尚未生成摘要'));
+    const active = data.segments.filter(segment => segment.active);
+    root.append(element('p', 'muted', [`已整理到消息 #${data.watermark}`, `其后未整理 ${data.pending} 条`, data.origin ? `从 #${data.origin} 开始整理` : '尚未开始整理'].join(' · ')));
+    if (!active.length) root.append(element('p', 'empty', '尚未生成摘要分段'));
     else {
-      const summary = data.summary;
-      root.append(element('p', 'muted', `截至消息 #${summary.through} · 更新于 ${time(summary.updated, true)}`), detailSection('模型使用的摘要', summary.prompt));
-      const full = element('details', 'message-process-records');
-      full.append(element('summary', '', '完整摘要'), element('div', 'bubble', summary.body)); root.append(full);
+      const timeline = element('section', 'detail-section'); timeline.append(element('h3', '', '当前使用的分段（从早到晚）'));
+      for (const segment of active) timeline.append(segmentDetails(segment));
+      root.append(timeline);
     }
-    if (data.compactions?.length) {
-      const history = element('section', 'detail-section'); history.append(element('h3', '', '压缩记录'));
-      for (const record of data.compactions) {
-        const detail = element('details', 'message-process-records'), body = element('div');
-        detail.append(element('summary', '', `${time(record.created, true)} · ${record.count} 条 · ${compactionState(record.state)}`), body);
-        detail.addEventListener('toggle', () => { if (detail.open && !body.childNodes.length) loadCompaction(record.id, body); }); history.append(detail);
-      }
+    const merged = data.segments.filter(segment => !segment.active);
+    if (merged.length) {
+      const history = element('details', 'message-process-records'); history.append(element('summary', '', `已合并进上层的分段 · ${merged.length}`));
+      for (const segment of [...merged].reverse()) history.append(segmentDetails(segment));
       root.append(history);
     }
+    if (data.retries?.length) root.append(detailSection('等待重试', data.retries.map(retry => `${retry.job} · 第 ${retry.attempts} 次失败 · ${retry.error} · ${time(retry.retryAt, true)} 重试`).join('\n')));
   } catch { if (version === summaryRequest) root.replaceChildren(element('p', 'muted', '摘要读取失败，请重试')); }
 }
 $('conversation-summary').addEventListener('click', () => { if (currentConversation) openConversationSummary(currentConversation); });
@@ -1389,19 +1393,27 @@ async function refreshUsageBalance() {
   } catch { $('usage-balance-state').textContent = '余额查询失败'; usageBalanceUpdated = Date.now() - 45000; }
   finally { usageBalanceBusy = false; }
 }
-function compactionState(state) { return ({ completed: '已完成', running: '压缩中', failed: '失败', interrupted: '重启中断', discarded: '资料变动，结果未采用' })[state] ?? state; }
-async function loadCompaction(id, target) {
+function segmentTitle(segment) {
+  const state = segment.state === 'failed' ? ` · 失败（${segment.error ?? '未知'}）` : ` · ${numberText(segment.tokens)} Token`;
+  return `第 ${segment.level} 层 · #${segment.from}–#${segment.through} · ${time(segment.fromTime, true)} 至 ${time(segment.throughTime, true)}${state}`;
+}
+function segmentDetails(segment) {
+  const detail = element('details', 'message-process-records'), body = element('div');
+  detail.append(element('summary', '', segmentTitle(segment)), body);
+  detail.addEventListener('toggle', () => { if (detail.open && !body.childNodes.length) loadSegment(segment.id, body); });
+  return detail;
+}
+async function loadSegment(id, target) {
   target.replaceChildren(element('p', 'muted', '正在读取…'));
   try {
-    const { record, usage } = await get(`/api/memory-compactions/${id}`);
-    const unit = record.unit === 'tokens' ? 'Token' : '字符', reason = ({ tokens: `Token 达到预算的 ${record.triggerFraction * 100}%`, messages: `原文达到 ${record.triggerMessages} 条`, both: 'Token 与原文条数均达到阈值' })[record.reason] ?? record.reason;
-    const facts = [`状态：${compactionState(record.state)}`, `触发：${reason}`, `本次处理：${record.count} 条 · #${record.from}–#${record.through}`,
-      `未压缩原文：${record.beforeCount} → ${record.afterCount} 条`, `上下文估算：${numberText(record.contextBefore)} → ${numberText(record.contextAfter)} ${unit}`, `可用输入预算：${numberText(record.budget)} ${unit}`, `压缩目标：约 ${numberText(Math.floor(record.budget * record.targetFraction))} ${unit} · 最多保留 ${record.keep} 条原文`];
-    if (usage?.calls) facts.push(`实际用量：输入 ${numberText(usage.input)} · 输出 ${numberText(usage.output)} Token`, `思考：${numberText(usage.reasoning)} Token`, `预估费用：${money(usage.estimatedCost)}${usage.unpriced ? ' · 有未估价请求' : ''}`);
-    if (record.errorCode) facts.push(`错误：${record.errorCode}`);
-    target.replaceChildren(detailSection('压缩详情', facts.join('\n')));
+    const { segment, usage } = await get(`/api/memory-segments/${id}`);
+    const facts = [`层级：第 ${segment.level} 层${segment.children.length ? `，由 ${segment.children.length} 段合并` : '，直接整理原文'}`, `范围：#${segment.from}–#${segment.through}`,
+      `状态：${segment.state === 'ready' ? '可用' : `失败 ${segment.attempts} 次，${segment.retryAt ? `${time(segment.retryAt, true)} 重试` : '等待重试'}`}${segment.active ? '' : ' · 已合并进上层'}`, `更新于 ${time(segment.updated, true)}`];
+    if (usage?.calls) facts.push(`实际用量：输入 ${numberText(usage.input)} · 输出 ${numberText(usage.output)} Token · 思考 ${numberText(usage.reasoning)} Token`, `预估费用：${money(usage.estimatedCost)}${usage.unpriced ? ' · 有未估价请求' : ''}`);
+    if (segment.error) facts.push(`错误：${segment.error}`);
+    target.replaceChildren(detailSection('分段详情', facts.join('\n')), ...(segment.body ? [element('div', 'bubble', segment.body)] : []));
   } catch {
-    const retry = element('button', 'link', '记录读取失败，重试'); retry.type = 'button'; retry.addEventListener('click', () => loadCompaction(id, target)); target.replaceChildren(retry);
+    const retry = element('button', 'link', '分段读取失败，重试'); retry.type = 'button'; retry.addEventListener('click', () => loadSegment(id, target)); target.replaceChildren(retry);
   }
 }
 function usageRecord(row) {
@@ -1413,8 +1425,8 @@ function usageRecord(row) {
   if (row.estimatedCost === null) meta.append(element('p', 'muted', row.kind === 'web' ? '按次接口未纳入估算' : row.provider !== 'deepseek' ? '此服务暂未配置价格' : '缺少用量或适用价格，未估算费用'));
   else meta.append(element('p', 'muted', `人民币预估 · ${row.pricePeriod === 'peak' ? '高峰时段' : '空闲时段'} · ${row.pricingVersion}`));
   if (row.compaction) {
-    const button = element('button', 'link', '压缩详情'), detail = element('div'); button.type = 'button';
-    button.addEventListener('click', () => { button.hidden = true; loadCompaction(row.compaction, detail); }); meta.append(button, detail);
+    const button = element('button', 'link', '摘要分段详情'), detail = element('div'); button.type = 'button';
+    button.addEventListener('click', () => { button.hidden = true; loadSegment(row.compaction, detail); }); meta.append(button, detail);
   }
   if (row.requestId) meta.append(element('p', 'mono', `平台请求 ID：${row.requestId}`));
   if (row.errorCode) meta.append(element('p', 'error-box', row.errorCode));

@@ -98,6 +98,18 @@ export class SqliteStore implements Store {
     });
   }
   record(seq: number) { return this.records({ after: seq - 1, before: seq + 1, limit: 1 })[0]; }
+  sessionSeqs(session: string, from: number, through: number): number[] {
+    return this.db.prepare('SELECT seq FROM messages WHERE session=? AND seq BETWEEN ? AND ? ORDER BY seq').all(session, from, through).map(row => Number(row.seq));
+  }
+  sessions(): { session: string; last: number }[] {
+    return this.db.prepare('SELECT session,MAX(seq) last FROM messages GROUP BY session ORDER BY last DESC').all()
+      .map(row => ({ session: String(row.session), last: Number(row.last) }));
+  }
+  rangeStart(session: string, count: number): number | undefined {
+    const row = this.db.prepare('SELECT seq FROM messages WHERE session=? ORDER BY seq DESC LIMIT 1 OFFSET ?').get(session, Math.max(0, count - 1))
+      ?? this.db.prepare('SELECT MIN(seq) seq FROM messages WHERE session=?').get(session);
+    return row?.seq === null || row?.seq === undefined ? undefined : Number(row.seq);
+  }
   deleteData(input: unknown) { return deleteData(this.db, input, this.cleanups.values()); }
   admit(message: Message): Message | undefined {
     if (this.db.prepare('SELECT 1 FROM message_tombstones WHERE key=?').get(message.key)) return;

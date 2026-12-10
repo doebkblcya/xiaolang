@@ -61,7 +61,7 @@ export function createHandler(runtime, configuration, options = {}) {
       const writeRoute = /^\/api\/settings\/(model|qq|trigger|apply)$/.exec(url.pathname);
       const memoryRoute = /^\/api\/memory(?:\/(status|action|mutate|[a-f0-9-]{36}))?$/.exec(url.pathname);
       const recallRoute = /^\/api\/memory-recalls\/([a-f0-9-]{36})$/.exec(url.pathname);
-      const compactionRoute = /^\/api\/memory-compactions\/([a-f0-9-]{36})$/.exec(url.pathname);
+      const segmentRoute = /^\/api\/memory-segments\/([a-f0-9-]{36})$/.exec(url.pathname);
       const pluginRoute = /^\/api\/plugins\/([a-zA-Z0-9_-]{1,64})$/.exec(url.pathname);
       const personaRoute = /^\/api\/persona(?:\/(learn|mutate|supplement|[a-f0-9-]{36}))?$/.exec(url.pathname);
       const conversationRoute = /^\/api\/conversations(?:\/([a-f0-9]{64})(?:\/(name))?)?$/.exec(url.pathname);
@@ -158,13 +158,13 @@ export function createHandler(runtime, configuration, options = {}) {
       const reminderDetail = /^\/api\/reminders\/([a-f0-9-]{36})$/i.exec(url.pathname);
       if (reminderDetail) return options.reminders?.detail ? send(200, options.reminders.detail(reminderDetail[1])) : send(503, { error: 'reminders_unavailable' });
       if (recallRoute) return options.memory ? send(200, options.memory.recalled(recallRoute[1])) : send(503, { error: 'memory_unavailable' });
-      if (compactionRoute) {
-        if (!options.memory?.compaction) return send(503, { error: 'memory_unavailable' });
-        const record = options.memory.compaction(compactionRoute[1]);
-        if (!record) return send(404, { error: 'compaction_not_found' });
+      if (segmentRoute) {
+        if (!options.memory?.segment) return send(503, { error: 'memory_unavailable' });
+        const segment = options.memory.segment(segmentRoute[1]);
+        if (!segment) return send(404, { error: 'segment_not_found' });
         let usage = null;
-        try { usage = options.usage?.view({ range: 'all', compaction: record.id }).summary ?? null; } catch { /* Optional usage service. */ }
-        return send(200, { record, usage });
+        try { usage = options.usage?.view({ range: 'all', compaction: segment.id }).summary ?? null; } catch { /* Optional usage service. */ }
+        return send(200, { segment, usage });
       }
       if (memoryRoute) {
         if (!options.memory) return send(503, { error: 'memory_unavailable' });

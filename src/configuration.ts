@@ -10,7 +10,7 @@ import { Failure } from './errors.js';
 import { triggerSettings } from './trigger-config.js';
 import { Ajv } from 'ajv';
 import type { Fields, PluginInfo } from './contracts.js';
-import { memoryDefaults } from './memory-config.js';
+import { legacyMemoryKeys, memoryDefaults } from './memory-config.js';
 import { toolingDefaults, toolingSections } from './tooling-config.js';
 import { builtinTitles, pluginEntries } from './plugin-catalog.js';
 
@@ -126,6 +126,10 @@ export class ConfigurationStore implements Configuration {
       const raw: unknown = JSON.parse(text);
       if (!record(raw) || raw.version !== 1 || !keys(raw, ['version', 'active', 'pending', 'lastApplyFailed'])
         || (raw.lastApplyFailed !== undefined && typeof raw.lastApplyFailed !== 'boolean')) throw new Error();
+      for (const settings of [raw.active, raw.pending]) if (record(settings) && record(settings.memory)) {
+        for (const key of legacyMemoryKeys) delete settings.memory[key];
+        if (settings.memory.recallTokens === undefined) settings.memory.recallTokens = memoryDefaults.recallTokens;
+      }
       if (raw.active !== undefined) checkSettings(raw.active, base);
       if (raw.pending !== undefined) checkSettings(raw.pending, base);
       return { document: raw as unknown as Document, revision: revision(text) };

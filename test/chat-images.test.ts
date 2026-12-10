@@ -205,12 +205,12 @@ test('legacy caption migration discards derived image context but preserves chat
   const path = join(directory, 'chat.sqlite'), store = new SqliteStore(path, new Map([['memory', memoryCleanup], ['persona', personaCleanup]]));
   store.admit(pictureMessage()); store.close();
   const old = new MemoryRepository(path, settings);
-  old.image('old-colliding-hash', 'wrong caption'); old.setSummary('a-chat', 1, 'wrong summary');
+  old.image('old-colliding-hash', 'wrong caption');
   const memory = old.write({ content: '用户喜欢蓝莓', kind: 'profile', people: ['200'], sources: [1], importance: 3 });
   assert.ok(memory);
   old.meta('image_cache_version', '1'); old.close();
   const migrated = new MemoryRepository(path, settings);
-  assert.equal(migrated.image('old-colliding-hash'), undefined); assert.equal(migrated.summary('a-chat'), undefined);
+  assert.equal(migrated.image('old-colliding-hash'), undefined);
   assert.equal(migrated.get(memory.id)?.content, '用户喜欢蓝莓'); assert.equal(migrated.meta('image_cache_version'), '2');
   migrated.image('v2:new', 'correct caption'); migrated.close();
   const reopened = new MemoryRepository(path, settings);

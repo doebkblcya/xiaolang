@@ -15,7 +15,7 @@ const labels: Record<string, string> = {
   feedback_started: '发送故障提示', feedback_sent: '故障提示已发送', feedback_failed: '故障提示发送失败', feedback_unknown: '故障提示结果未知', feedback_skipped: '未追加故障提示',
   panel_listening: '面板已启动', plugin_degraded: '插件启动失败，已降级运行', plugin_activation_failed: '核心插件启动失败', panel_server_error: '面板服务异常',
   memory_recalled: '读取聊天与记忆', memory_processing_started: '开始整理记忆', memory_processing_completed: '记忆整理完成',
-  memory_processing_failed: '记忆整理失败', memory_vector_fallback: '向量不可用，使用关键词检索', memory_summary_failed: '聊天摘要整理失败', memory_image_unavailable: '图片暂时无法读取',
+  memory_processing_failed: '记忆整理失败', memory_vector_fallback: '向量不可用，使用关键词检索', memory_segment_completed: '聊天摘要新增一段', memory_segment_failed: '聊天摘要分段失败', memory_segment_discarded: '原文已变动，摘要分段未采用', memory_image_unavailable: '图片暂时无法读取',
   memory_image_described: '图片描述已生成',
   proactive_state: '插话状态更新', proactive_observing: '收集待判断消息', proactive_judge_started: '判断是否接话',
   proactive_decided: '接话判断完成', proactive_skipped: '本次未接话', proactive_judge_failed: '接话判断失败，保持沉默',

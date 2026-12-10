@@ -3,6 +3,7 @@ import { Failure } from './errors.js';
 import * as vec from 'sqlite-vec';
 import { imageKey } from './image-identity.js';
 import { imageSegments } from './messages.js';
+import { forgetSegments } from './memory-segments.js';
 export const cleanup: DataCleanup = {
   kind: 'memory', prepare(db, exists) { if (exists('memory_vec')) vec.load(db); },
   erase(db, context) {
@@ -35,11 +36,14 @@ export const cleanup: DataCleanup = {
         if (exists('memory_vec')) db.prepare('DELETE FROM memory_vec WHERE id=?').run(id);
         db.prepare('DELETE FROM memory_items WHERE id=?').run(id);
       }
-      db.exec('DELETE FROM memory_summaries; DELETE FROM memory_recalls');
-      if (exists('memory_compactions')) db.exec('DELETE FROM memory_compactions');
-      if (exists('memory_summary_retries')) db.exec('DELETE FROM memory_summary_retries');
+      db.exec('DELETE FROM memory_recalls');
       db.prepare("INSERT INTO memory_meta VALUES ('revision','1') ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT)").run();
     }
+    // Only summaries containing an erased message go; a whole conversation takes all of its summaries with it.
+    if (context.input.kind === 'conversation') {
+      const row = db.prepare('SELECT session FROM chat_sessions WHERE id=?').get(context.input.id);
+      if (row) forgetSegments(db, seqs, String(row.session));
+    } else forgetSegments(db, seqs);
     for (const seq of seqs) {
       const row = db.prepare('SELECT payload FROM messages WHERE seq=?').get(seq);
       const payload = row ? JSON.parse(String(row.payload)) : {};

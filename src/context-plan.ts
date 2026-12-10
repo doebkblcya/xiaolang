@@ -21,6 +21,8 @@ export interface PlanSection {
    * `best`: skip an item that does not fit and keep trying smaller ones (independent references such as memories).
    */
   fill?: 'prefix' | 'best';
+  /** Take items only if that earlier section took all of its own, e.g. older history continuing the newest history. */
+  continues?: string;
 }
 export interface ContextPlan {
   budget: number;
@@ -46,7 +48,8 @@ export function planContext(budget: number, sections: PlanSection[], reserve = 0
       plan.sections[section.id] = { keys: section.items.map(item => item.key), tokens: offered, offered: section.items.length, dropped: 0 };
       continue;
     }
-    const cap = Math.min(budget - plan.used, section.max ?? Number.POSITIVE_INFINITY);
+    const before = section.continues === undefined ? undefined : plan.sections[section.continues];
+    const cap = before && before.dropped ? 0 : Math.min(budget - plan.used, section.max ?? Number.POSITIVE_INFINITY);
     const keys: string[] = [];
     let tokens = 0;
     for (const item of section.items) {

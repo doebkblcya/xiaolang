@@ -109,6 +109,12 @@ export interface Store {
   toolStart(turn: string, call: ToolCall): void;
   toolEnd(turn: string, call: string, state: string, result: string): void;
   prepareFeedback(turn: string, text: string): boolean;
+  /** Sessions with stored messages, most recently active first. */
+  sessions?(): { session: string; last: number }[];
+  /** Seqs of a session's stored messages with from <= seq <= through, ascending. */
+  sessionSeqs?(session: string, from: number, through: number): number[];
+  /** The seq of a session's `count`-th newest message, or of its oldest when it has fewer. */
+  rangeStart?(session: string, count: number): number | undefined;
 }
 export interface ChatRecord { seq: number; session: string; direction: 'in' | 'out'; message: Message; text: string }
 export interface Reminders {
@@ -131,22 +137,25 @@ export interface Persona {
   stop(): Promise<void>;
 }
 export interface PreparedMemory {
-  history: ModelMessage[]; historySeqs?: number[]; summaryThrough?: number; revision?: string;
+  /** Raw messages after the summary watermark, oldest first; `historySeqs` holds each message's seq. */
+  history: ModelMessage[]; historySeqs?: number[];
+  /** Summary segments up to the watermark, oldest first. A failed segment carries a placeholder line instead of a summary. */
+  segments?: { id: string; from: number; through: number; text: string }[];
+  /** Recall candidates, best first. The turn's context plan decides how many fit. */
+  recall?: { id: string; text: string }[];
   context: string; images: { url: string }[];
-  parts?: { instructions: string; summary: string; recall: string; current: string };
+  parts?: { instructions: string; current: string };
 }
-export interface CompactionRecord {
-  id: string; turn: string; state: string; created: number; updated: number;
-  reason: 'tokens' | 'messages' | 'both'; from: number; through: number; count: number;
-  beforeCount: number; afterCount: number; contextBefore: number; contextAfter?: number;
-  budget: number; unit: 'tokens' | 'chars'; errorCode?: string;
-  triggerMessages: number; triggerFraction: number; targetFraction: number; keep: number;
+export interface SegmentView {
+  id: string; level: number; from: number; through: number; fromTime: number; throughTime: number; tokens: number;
+  state: 'ready' | 'failed'; active: boolean; parent: string | null; body: string; error: string | null; attempts: number; retryAt: number | null; updated: number;
 }
 export interface Memory {
-  summary?(session: string): { enabled: boolean; recentMessages: number; updating: boolean;
-    summary: { through: number; body: string; updated: number; prompt: string } | null; compactions?: CompactionRecord[] };
-  compaction?(id: string): CompactionRecord | undefined;
-  compact?(turn: Turn, prepared: PreparedMemory, context: { used: number; budget: number; overhead: number }, signal: AbortSignal): Promise<PreparedMemory>;
+  summary?(session: string): { enabled: boolean; origin: number | null; watermark: number; pending: number; working: boolean;
+    segments: SegmentView[]; retries: { job: string; attempts: number; retryAt: number; error: string }[] };
+  segment?(id: string): (SegmentView & { children: SegmentView[] }) | undefined;
+  /** Records what the turn's context plan actually used, for the panel and later evaluation. */
+  planned?(turn: string, plan: { sections: Record<string, { keys: string[]; tokens: number; offered: number; dropped: number }>; used: number; budget: number }): void;
   imageDetails?(message: Pick<Message, 'seq' | 'segments'>): ImageDescription[];
   sourceAllowed?(seq: number): boolean;
   imageContext?(message: Message): string;

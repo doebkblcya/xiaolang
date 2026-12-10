@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import * as vec from 'sqlite-vec';
 import type { MemoryConfig } from './memory-config.js';
-import type { CompactionRecord } from './contracts.js';
+import { SegmentRepository } from './memory-segments.js';
 import { Failure } from './errors.js';
 
 export interface MemoryItem {
@@ -29,6 +29,7 @@ function similar(a: string, b: string): boolean {
 }
 export class MemoryRepository {
   private db: DatabaseSync;
+  readonly segments: SegmentRepository;
   vectorError?: string;
   constructor(path: string, private config: MemoryConfig) {
     this.db = new DatabaseSync(path, { allowExtension: true });
@@ -39,26 +40,24 @@ export class MemoryRepository {
       CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(id UNINDEXED,body);
       CREATE TABLE IF NOT EXISTS memory_suppressed(seq INTEGER PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS memory_forgotten(content TEXT PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS memory_summaries(session TEXT PRIMARY KEY,through INTEGER NOT NULL,body TEXT NOT NULL,updated INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS memory_summary_retries(session TEXT PRIMARY KEY,stamp TEXT NOT NULL,attempts INTEGER NOT NULL,retry_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS memory_compactions(id TEXT PRIMARY KEY,session TEXT NOT NULL,turn TEXT NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,payload TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS memory_compactions_session ON memory_compactions(session,created);
       CREATE TABLE IF NOT EXISTS memory_recalls(turn TEXT PRIMARY KEY,payload TEXT NOT NULL,created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS memory_images(hash TEXT PRIMARY KEY,caption TEXT NOT NULL,updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS memory_image_failures(url_hash TEXT PRIMARY KEY,image_hash TEXT NOT NULL,attempts INTEGER NOT NULL,error TEXT NOT NULL,retry_at INTEGER);
       CREATE TABLE IF NOT EXISTS memory_versions(memory_id TEXT NOT NULL,version INTEGER NOT NULL,payload TEXT NOT NULL,change TEXT NOT NULL,usable INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(memory_id,version));
       CREATE VIRTUAL TABLE IF NOT EXISTS memory_version_fts USING fts5(id UNINDEXED,version UNINDEXED,body);
     `);
-    this.db.prepare("UPDATE memory_compactions SET state='interrupted',updated=? WHERE state='running'").run(Date.now());
     if (this.meta('image_cache_version') !== '2') this.transaction(() => {
       // Legacy keys discarded the fileid query parameter, so even apparently valid captions cannot be reused.
-      this.db.exec('DELETE FROM memory_images; DELETE FROM memory_summaries; DELETE FROM memory_recalls;');
+      this.db.exec('DELETE FROM memory_images; DELETE FROM memory_recalls;');
       this.meta('image_cache_version', '2');
     });
     if (this.meta('history_initialized') !== '1') this.transaction(() => {
       for (const row of this.db.prepare('SELECT * FROM memory_items WHERE deleted=0').all()) this.saveVersion(unpack(row), 'baseline');
       this.meta('history_initialized', '1');
     });
+    // The single rolling summary per session is replaced by segmented summaries, regenerated in the background.
+    this.db.exec('DROP TABLE IF EXISTS memory_summaries; DROP TABLE IF EXISTS memory_summary_retries; DROP TABLE IF EXISTS memory_compactions;');
+    this.segments = new SegmentRepository(this.db);
     try {
       vec.load(this.db);
       const fingerprint = createHash('sha256').update(JSON.stringify([config.embeddingBaseUrl, config.embeddingModel, config.embeddingDimensions])).digest('hex');
@@ -180,8 +179,7 @@ export class MemoryRepository {
     }
     this.db.prepare('UPDATE memory_versions SET usable=0 WHERE memory_id=?').run(item.id);
     this.db.prepare('DELETE FROM memory_version_fts WHERE id=?').run(item.id);
-    // Summaries can contain the old fact without naming its memory ID. Invalidate them together.
-    this.db.exec('DELETE FROM memory_summaries; DELETE FROM memory_recalls');
+    this.db.exec('DELETE FROM memory_recalls');
   }
   remove(id: string, version: number): void {
     const item = this.get(id);
@@ -192,7 +190,7 @@ export class MemoryRepository {
       for (const seq of version.sources) this.db.prepare('INSERT OR IGNORE INTO memory_suppressed VALUES (?)').run(seq);
       this.db.prepare('DELETE FROM memory_forgotten WHERE content=?').run(version.content);
     }
-    this.db.exec("PRAGMA secure_delete=ON; INSERT INTO memory_fts(memory_fts,rank) VALUES('secure-delete',1); INSERT INTO memory_version_fts(memory_version_fts,rank) VALUES('secure-delete',1); DELETE FROM memory_summaries; DELETE FROM memory_recalls");
+    this.db.exec("PRAGMA secure_delete=ON; INSERT INTO memory_fts(memory_fts,rank) VALUES('secure-delete',1); INSERT INTO memory_version_fts(memory_version_fts,rank) VALUES('secure-delete',1); DELETE FROM memory_recalls");
     this.db.prepare('DELETE FROM memory_items WHERE id=?').run(id);
     this.db.prepare('DELETE FROM memory_fts WHERE id=?').run(id);
     this.db.prepare('DELETE FROM memory_versions WHERE memory_id=?').run(id);
@@ -209,38 +207,6 @@ export class MemoryRepository {
     });
   }
   reindex(): void { this.db.exec('UPDATE memory_items SET indexed=0'); }
-  summary(session: string): { through: number; body: string; updated: number } | undefined {
-    const row = this.db.prepare('SELECT through,body,updated FROM memory_summaries WHERE session=?').get(session);
-    return row ? { through: Number(row.through), body: String(row.body), updated: Number(row.updated) } : undefined;
-  }
-  setSummary(session: string, through: number, body: string): void {
-    this.db.prepare('INSERT INTO memory_summaries VALUES (?,?,?,?) ON CONFLICT(session) DO UPDATE SET through=excluded.through,body=excluded.body,updated=excluded.updated').run(session, through, body, Date.now());
-    this.db.prepare('DELETE FROM memory_summary_retries WHERE session=?').run(session);
-  }
-  startCompaction(session: string, record: CompactionRecord): void {
-    this.db.prepare('INSERT INTO memory_compactions VALUES (?,?,?,?,?,?,?)').run(record.id, session, record.turn, record.state, record.created, record.updated, JSON.stringify(record));
-    this.db.exec('DELETE FROM memory_compactions WHERE id IN (SELECT id FROM memory_compactions ORDER BY created DESC LIMIT -1 OFFSET 1000)');
-  }
-  finishCompaction(id: string, update: Partial<CompactionRecord>): void {
-    const old = this.compaction(id); if (!old) return;
-    const record = { ...old, ...update, updated: Date.now() };
-    this.db.prepare('UPDATE memory_compactions SET state=?,updated=?,payload=? WHERE id=?').run(record.state, record.updated, JSON.stringify(record), id);
-  }
-  compaction(id: string): CompactionRecord | undefined {
-    const row = this.db.prepare('SELECT payload,state,updated FROM memory_compactions WHERE id=?').get(id);
-    return row ? { ...JSON.parse(String(row.payload)), state: String(row.state), updated: Number(row.updated) } : undefined;
-  }
-  compactions(session: string): CompactionRecord[] {
-    return this.db.prepare('SELECT id FROM memory_compactions WHERE session=? ORDER BY created DESC,id DESC LIMIT 10').all(session).map(row => this.compaction(String(row.id))!);
-  }
-  summaryRetry(session: string, stamp: string): { attempts: number; retryAt: number } | undefined {
-    const row = this.db.prepare('SELECT attempts,retry_at FROM memory_summary_retries WHERE session=? AND stamp=?').get(session, stamp);
-    return row ? { attempts: Number(row.attempts), retryAt: Number(row.retry_at) } : undefined;
-  }
-  deferSummary(session: string, stamp: string, attempts: number, retryAt: number): void {
-    this.db.prepare('INSERT INTO memory_summary_retries VALUES (?,?,?,?) ON CONFLICT(session) DO UPDATE SET stamp=excluded.stamp,attempts=excluded.attempts,retry_at=excluded.retry_at')
-      .run(session, stamp, attempts, retryAt);
-  }
   image(hash: string, caption?: string): string | undefined {
     if (caption !== undefined) this.db.prepare('INSERT INTO memory_images VALUES (?,?,?) ON CONFLICT(hash) DO UPDATE SET caption=excluded.caption,updated=excluded.updated').run(hash, caption, Date.now());
     return this.db.prepare('SELECT caption FROM memory_images WHERE hash=?').get(hash)?.caption as string | undefined;
@@ -265,6 +231,6 @@ export class MemoryRepository {
   counts(): Record<string, number> {
     return { total: Number(this.db.prepare('SELECT count(*) AS n FROM memory_items WHERE deleted=0').get()!.n),
       indexed: Number(this.db.prepare('SELECT count(*) AS n FROM memory_items WHERE deleted=0 AND indexed=1').get()!.n),
-      summaries: Number(this.db.prepare('SELECT count(*) AS n FROM memory_summaries').get()!.n) };
+      segments: this.segments.counts().ready };
   }
 }
