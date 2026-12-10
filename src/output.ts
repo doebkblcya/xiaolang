@@ -11,13 +11,12 @@ export function splitText(text: string, limit: number): string[] {
 /** Where a person would send another message: after a sentence end or a line break (not periods inside numbers or URLs). */
 const boundary = /[。！？!?\n](?:[”’」』）]*)|\.(?=\s)/;
 /**
- * Form rules applied before sending (Docs/模块/表达.md): Markdown headings, bullets, bold and inline code are removed,
- * and a single sentence-final 。 is dropped. Group chat people almost never end a message with 。 (1–3% on 2026-12-10,
- * against 93–97% for Xiaolang's replies).
+ * Form rules applied before sending (Docs/模块/表达.md): Markdown headings, bullets, bold and inline code are removed.
+ * Sentence ends stay: the owner relies on them so that streamed group replies go out one sentence per message.
  */
 export function tidyText(text: string): string {
   return text.split('\n').map(line => line.replace(/^\s*(?:#{1,6}\s+|[-*•]\s+|\d{1,2}(?:[.)]\s+|、))/, '').replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/`([^`\n]+)`/g, '$1'))
-    .join('\n').trim().replace(/(?<!。)。$/, '').trim();
+    .join('\n').trim();
 }
 /** A group reply as separate messages, one per sentence or line, at most `maxParts` (the last one takes the rest). */
 export function sentenceParts(text: string, maxParts: number): string[] {
@@ -37,7 +36,7 @@ export const outputSchema = {
   type: 'object', description: '普通输出等待完整回复；流式输出边生成边发送：私聊更新同一条消息，群聊按句发送，最后一条合并余文。',
   required: ['mode'], properties: { mode: { type: 'string', title: '回复方式', enum: ['normal', 'streaming'], default: 'normal',
     description: '私聊使用 QQ 原生流式；群聊最多发送 5 条，第五条合并剩余内容。保存并应用后生效。' },
-  tidy: { type: 'boolean', title: '整理回复格式', default: true, description: '去掉 Markdown 标记和句末句号；群聊回复按句分条发送。' } },
+  tidy: { type: 'boolean', title: '整理回复格式', default: true, description: '去掉 Markdown 标记；群聊回复按句分条发送。' } },
 };
 export class Sender implements Output {
   constructor(private store: Store, private adapter: Adapter, private limit: number, private report: (entry: Log) => void = () => {}, private tidy = false) {}

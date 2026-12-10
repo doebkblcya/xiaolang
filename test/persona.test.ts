@@ -65,7 +65,7 @@ test('each reply gets the group\'s form numbers and the nearest pairs, never rec
     s.persona.mutate({ action: 'block', seq: blocked.seq });
     const message = s.add('猫半夜不睡觉怎么办');
     const text = await s.persona.prepare(message, new AbortController().signal);
-    assert.match(text, /本群说话习惯：代码统计最近 \d+ 条群友消息/); assert.match(text, /以句号结尾/);
+    assert.match(text, /本群说话习惯：代码统计最近 \d+ 条群友消息/); assert.match(text, /带逗号/); assert.ok(!text.includes('句号'), 'nothing in the references discourages sentence ends');
     const examples = text.split('\n').filter(line => line.startsWith('「'));
     assert.ok(examples.length >= 1 && examples.length <= 6);
     assert.ok(!text.includes('→「猫就是这样」'), 'blocked'); assert.ok(!text.includes('舒服了呗'), 'excluded sender');
@@ -110,20 +110,18 @@ test('the retired supplement is archived and never injected', async () => {
   } finally { await s.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test('replies lose Markdown and the final 。, and a group reply is sent sentence by sentence', async () => {
-  assert.equal(tidyText('**重点**是这个。'), '重点是这个');
+test('replies lose Markdown but keep their sentence ends, and a group reply is sent sentence by sentence', async () => {
+  assert.equal(tidyText('**重点**是这个。'), '重点是这个。');
   assert.equal(tidyText('- 第一条\n2. 第二条\n## 标题'), '第一条\n第二条\n标题');
-  assert.equal(tidyText('嗯。。。'), '嗯。。。', 'an ellipsis stays');
-  assert.equal(tidyText('版本 3.5 更新了。'), '版本 3.5 更新了');
-  assert.deepEqual(sentenceParts('橘猫穿个猪衣服。你就当它是猪了？行吧。', 5), ['橘猫穿个猪衣服', '你就当它是猪了？', '行吧']);
-  assert.deepEqual(sentenceParts('一。二。三。四。', 2), ['一', '二。三。四']);
+  assert.deepEqual(sentenceParts('橘猫穿个猪衣服。你就当它是猪了？行吧。', 5), ['橘猫穿个猪衣服。', '你就当它是猪了？', '行吧。']);
+  assert.deepEqual(sentenceParts('一。二。三。四。', 2), ['一。', '二。三。四。']);
   const store = new SqliteStore(':memory:'), adapter = new FakeAdapter(), sender = new Sender(store, adapter, 2000, () => {}, true);
   try {
     const message = store.admit({ ...event('小狼', 1, 'G'), key: 'k1', platform: 'mock', session: 'G', text: '小狼', seq: 0 } as Message)!;
     const turn = store.createTurn(message, 'keyword');
     await sender.send(turn, '不想玩。你自己玩去。', [{ role: 'assistant', content: '不想玩。你自己玩去。' }], new AbortController().signal);
-    assert.deepEqual(adapter.sent.map(item => item.text), ['不想玩', '你自己玩去']);
-    assert.equal(store.records({ limit: 10 }).find(row => row.direction === 'out')!.text, '不想玩\n你自己玩去');
+    assert.deepEqual(adapter.sent.map(item => item.text), ['不想玩。', '你自己玩去。']);
+    assert.equal(store.records({ limit: 10 }).find(row => row.direction === 'out')!.text, '不想玩。\n你自己玩去。');
   } finally { store.close(); }
 });
 
@@ -134,7 +132,7 @@ test('ordinary replies carry the expression references in the last message and n
     adapter.receive!(event('小狼你好')); await app.ctx.chat.idle();
     assert.equal(adapter.sent.length, 1); assert.equal(model.requests.length, 1);
     const [system] = model.requests[0]!;
-    assert.equal(system!.role, 'system'); assert.match(system!.content!, /不用句号收尾/);
+    assert.equal(system!.role, 'system'); assert.match(system!.content!, /不用 Markdown/); assert.ok(!system!.content!.includes('句号'));
     assert.ok(!model.requests[0]!.some(message => message.content?.startsWith('学习补充')));
   } finally { await app.stop(); }
 });

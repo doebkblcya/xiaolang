@@ -169,7 +169,7 @@ test('untriggered images are described immediately; multiple text followups carr
     assert.equal(calls.value, 1);
     app.ctx.intake.receive(event('小狼，第二行是多少？', 3)); await app.ctx.chat.idle();
     assert.equal(calls.value, 2);
-    assert.equal(adapter.sent.at(-1)!.text, '第二行是128元');
+    assert.equal(adapter.sent.at(-1)!.text, '第二行是128元。');
     assert.equal(model.options.at(-1)?.thinking, true);
     assert.equal(model.options.at(-1)?.reasoningEffort, 'low');
     assert.equal(model.options[0], undefined, 'normal replies retain the base model settings');

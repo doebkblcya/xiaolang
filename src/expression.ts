@@ -90,7 +90,7 @@ export function formStats(db: DatabaseSync, session: string): FormStats | undefi
   return { messages: rows.length, median: quantile(lengths, 0.5), p75: quantile(lengths, 0.75), periodRate: rate('period'), commaRate: rate('comma') };
 }
 export function statsLine(stats: FormStats): string {
-  return `[本群说话习惯：代码统计最近 ${stats.messages} 条群友消息]\n一条消息中位数 ${stats.median} 个字，四分之三不超过 ${stats.p75} 个字；${stats.periodRate}% 以句号结尾，${stats.commaRate}% 带逗号。小狼平时照这个长短和习惯说话，要讲清楚一件事时可以长一些，或分成几句。`;
+  return `[本群说话习惯：代码统计最近 ${stats.messages} 条群友消息]\n一条消息中位数 ${stats.median} 个字，四分之三不超过 ${stats.p75} 个字；${stats.commaRate}% 带逗号。小狼平时照这个长短说话，要讲清楚一件事时可以长一些，或分成几句。`;
 }
 
 const cosine = (a: Float32Array, b: Float32Array) => { let dot = 0; for (let i = 0; i < a.length; i++) dot += a[i]! * b[i]!; return dot; };
