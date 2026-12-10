@@ -6,6 +6,7 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY assets ./assets
 COPY test ./test
+COPY eval ./eval
 COPY scripts ./scripts
 COPY examples/plugins ./examples/plugins
 RUN npm run build && npm prune --omit=dev --ignore-scripts --no-fund --no-audit
