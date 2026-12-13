@@ -13,6 +13,10 @@ import { EvalLedger, budgetedFetch } from './budget.js';
  * and models whose every request is charged against the eval ledger. The snapshot itself is never opened for writing;
  * each run copies it so the real store classes (which migrate and write) can replay pipelines against it.
  */
+const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+/** `MM-DD HH:mm` in Beijing time, for labelling prompts. */
+export const shortTime = (time: number) => clock.format(time).replace(/\//g, '-');
+
 export const evalRoot = resolve(process.env.XIAOLANG_EVAL_DIR ?? 'data/eval');
 export const snapshotRoot = join(evalRoot, 'snapshot');
 

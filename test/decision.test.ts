@@ -3,10 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { DeepSeekModel } from '../src/model.js';
 import { LogprobDecider, calibrate, readOptions } from '../src/decision.js';
-import { DecisionLog } from '../src/decision-log.js';
 import { planContext } from '../src/context-plan.js';
 import { EvalLedger, budgetedFetch, estimateRequest } from '../eval/budget.js';
 import { config } from './fixtures.js';
@@ -74,19 +72,6 @@ test('the decider asks one question per request with the state as a shared prefi
   assert.ok(Math.abs(first!.probs[0]! - 0.9) < 1e-9);
   assert.ok(Math.abs(second!.raw[0]! - 0.2) < 1e-9);
   assert.ok(Math.abs(second!.probs[0]! - 0.5) < 1e-9, 'bias of log 4 on option A turns 0.2 into 0.5');
-});
-
-test('decision log keeps silent decisions with their outcomes and forgets deleted subjects', () => {
-  const log = new DecisionLog(new DatabaseSync(':memory:'), 90);
-  const kept = log.record({ purpose: 'proactive', session: 's', subject: '1', decider: 'd', features: { mentions: 0 }, answers: [{ id: 'q', raw: [0.2, 0.8], probs: [0.2, 0.8] }], decision: 'silent' });
-  log.record({ purpose: 'proactive', session: 's', subject: '2', decider: 'd', features: {}, answers: [], decision: 'reply', created: Date.now() - 100 * 86400000 });
-  log.outcome(kept, 'ignored', 1);
-  log.outcome(kept, 'ignored', 0);
-  assert.deepEqual(log.list('proactive').map(item => [item.decision, item.outcomes.map(outcome => outcome.value)]), [['silent', [0]], ['reply', []]]);
-  log.prune();
-  assert.equal(log.list('proactive').length, 1);
-  log.forget('s', ['1']);
-  assert.equal(log.list('proactive').length, 0);
 });
 
 test('the context plan fills required sections first, then optional ones by priority within their caps', () => {

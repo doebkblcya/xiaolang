@@ -2,8 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ChatRecord } from '../../src/contracts.js';
 import { object } from '../../src/contracts.js';
-import { shortTime } from '../../src/proactive-policy.js';
-import { evalRoot } from '../context.js';
+import { evalRoot, shortTime } from '../context.js';
 import type { EvalContext } from '../context.js';
 
 /**

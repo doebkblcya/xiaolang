@@ -65,6 +65,9 @@ test('proactive groups use exclusions; legacy allowed groups are cleared rather 
   assert.equal(Object.hasOwn(migrated.trigger!.proactive!, 'groupIds'), false);
   assert.deepEqual(triggerSettings(previous as unknown as typeof base).proactive.excludedGroupIds, []);
   assert.equal(proactiveDefaults.idleSeconds, 60); assert.equal(proactiveDefaults.idleMessages, 20);
+  // Settings saved while the decision-model review existed still load, without its keys.
+  const reviewed = validateConfig({ ...base, trigger: { ...previous.trigger, proactive: { ...proactiveDefaults, decider: 'veto', deciderMaxPerDay: 300, policy: {} } } });
+  assert.deepEqual(Object.keys(reviewed.trigger!.proactive!).sort(), Object.keys(proactiveDefaults).sort());
 });
 
 test('activation is group-local, expires without participation, and a summons interrupts an in-flight judgement without dropping it', async () => {

@@ -4,14 +4,13 @@ import { DatabaseSync } from 'node:sqlite';
 import type { ChatRecord, ModelMessage } from '../../src/contracts.js';
 import { object } from '../../src/contracts.js';
 import { render } from '../../src/messages.js';
-import { shortTime } from '../../src/proactive-policy.js';
 import { LogprobDecider } from '../../src/decision.js';
 import { BailianEmbeddings } from '../../src/embedding.js';
 import { memoryDefaults } from '../../src/memory-config.js';
 import { personaInstructions } from '../../src/persona.js';
 import { ExemplarIndex, createExpressionTables, exemplarLines, formStats, indexRecords, packVector, plainText, situationOf, statsLine } from '../../src/expression.js';
 import { sentenceParts } from '../../src/output.js';
-import { evalRoot } from '../context.js';
+import { evalRoot, shortTime } from '../context.js';
 import type { EvalContext } from '../context.js';
 
 /**

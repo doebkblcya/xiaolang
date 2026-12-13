@@ -1,7 +1,5 @@
 import type { Config } from './config.js';
 import type { ThinkingLevel } from './contracts.js';
-import type { PolicyInput } from './proactive-policy.js';
-import { proactivePolicySchema } from './proactive-policy.js';
 export interface ProactiveSettings {
   enabled: boolean;
   excludedGroupIds: string[];
@@ -11,21 +9,12 @@ export interface ProactiveSettings {
   historyMessages: number;
   maxRepliesPerMinute: number;
   thinking?: ThinkingLevel;
-  /**
-   * The scored policy next to the current judgement: `veto` lets the decision model drop the judgement's picks,
-   * `shadow` only records scores for every candidate, `off` skips it.
-   */
-  decider?: 'off' | 'shadow' | 'veto';
-  /** Candidates scored by the decision model per Beijing day; beyond it the current judgement decides alone. */
-  deciderMaxPerDay?: number;
-  /** Coefficients of the scored policy; see src/proactive-policy.ts. */
-  policy?: PolicyInput;
 }
 export const proactiveDefaults: ProactiveSettings = {
   enabled: false, excludedGroupIds: [], activeSeconds: 60, idleSeconds: 60,
-  idleMessages: 20, historyMessages: 30, maxRepliesPerMinute: 6, thinking: 'off', decider: 'veto', deciderMaxPerDay: 300,
+  idleMessages: 20, historyMessages: 30, maxRepliesPerMinute: 6, thinking: 'off',
 };
-const optional = new Set(['thinking', 'decider', 'deciderMaxPerDay', 'policy']);
+const optional = new Set(['thinking']);
 export const proactiveSchema = {
   type: 'object', additionalProperties: false, required: Object.keys(proactiveDefaults).filter(key => !optional.has(key)), properties: {
     enabled: { type: 'boolean' },
@@ -36,9 +25,6 @@ export const proactiveSchema = {
     historyMessages: { type: 'integer', minimum: 5, maximum: 100 },
     maxRepliesPerMinute: { type: 'integer', minimum: 1, maximum: 30 },
     thinking: { enum: ['off', 'low', 'high', 'max'] },
-    decider: { enum: ['off', 'shadow', 'veto'] },
-    deciderMaxPerDay: { type: 'integer', minimum: 0, maximum: 5000 },
-    policy: proactivePolicySchema,
   },
 };
 
@@ -46,11 +32,12 @@ export const proactiveSchema = {
 export function migrateProactiveConfig(raw: unknown): unknown {
   const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
   if (!record(raw) || !record(raw.trigger) || !record(raw.trigger.proactive)) return raw;
-  // 2026-12-10: the shadow-only switch became the three-way `decider` setting.
-  if (Object.hasOwn(raw.trigger.proactive, 'shadow') || Object.hasOwn(raw.trigger.proactive, 'shadowMaxPerDay')) {
-    const { shadow, shadowMaxPerDay, ...rest } = raw.trigger.proactive;
-    raw = { ...raw, trigger: { ...raw.trigger, proactive: { ...rest, ...(shadow === true && rest.decider === undefined ? { decider: 'shadow' } : {}),
-      ...(typeof shadowMaxPerDay === 'number' && rest.deciderMaxPerDay === undefined ? { deciderMaxPerDay: shadowMaxPerDay } : {}) } } };
+  // 2026-12-13: the decision-model review was removed; settings saved with it drop its keys.
+  const removed = ['decider', 'deciderMaxPerDay', 'policy', 'shadow', 'shadowMaxPerDay'];
+  const saved = raw.trigger.proactive;
+  if (removed.some(key => Object.hasOwn(saved, key))) {
+    const rest = Object.fromEntries(Object.entries(saved).filter(([key]) => !removed.includes(key)));
+    raw = { ...raw, trigger: { ...raw.trigger, proactive: rest } };
     if (!record(raw) || !record(raw.trigger) || !record(raw.trigger.proactive)) return raw;
   }
   const previous = raw.trigger.proactive;

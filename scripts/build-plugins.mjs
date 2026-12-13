@@ -8,7 +8,7 @@ const shared = new Set(['contracts.js', 'errors.js', 'usage.js', 'context-budget
 const packages = ['xiaolang-adapter', 'xiaolang-deepseek', 'xiaolang-trigger', 'xiaolang-memory', 'xiaolang-persona', 'xiaolang-web', 'xiaolang-mcp',
   'xiaolang-skills', 'xiaolang-reminders', 'xiaolang-clock', 'xiaolang-basic-tools'];
 /** Data deletion hooks the host runs even while the plugin is stopped. */
-const cleanups = { 'xiaolang-memory': 'memory-cleanup.js', 'xiaolang-persona': 'persona-cleanup.js', 'xiaolang-reminders': 'reminders-cleanup.js', 'xiaolang-trigger': 'trigger-cleanup.js' };
+const cleanups = { 'xiaolang-memory': 'memory-cleanup.js', 'xiaolang-persona': 'persona-cleanup.js', 'xiaolang-reminders': 'reminders-cleanup.js' };
 async function graph(entry, out, bridge = false, visited = new Set()) {
   if (visited.has(entry)) return;
   visited.add(entry);
