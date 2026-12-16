@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createApp } from '../src/app.js';
 import { chatPlugin } from '../src/chat.js';
 import { config, deferred, event, FakeAdapter, FakeModel } from './fixtures.js';
-import type { Log } from '../src/contracts.js';
+import type { Log, ModelMessage } from '../src/contracts.js';
 import { Failure } from '../src/errors.js';
 import { SqliteStore } from '../src/store.js';
 
@@ -129,6 +129,21 @@ test('a successful side effect is not replayed when the next model request fails
   const store = app.ctx.store as SqliteStore;
   assert.equal(store.inspectTools(turnId)[0]?.state, 'succeeded');
   assert.equal(store.inspectTurn(turnId)?.state, 'failed');
+});
+
+test('the last step forbids tools, so a turn that keeps searching still answers', async t => {
+  const settings = config(); settings.limits.steps = 3;
+  const model: FakeModel = new FakeModel(async (): Promise<ModelMessage> => model.options.at(-1)?.toolChoice === 'none'
+    ? { role: 'assistant', content: '没找到原文。' }
+    : { role: 'assistant', content: null, tool_calls: [{ id: `look-${model.requests.length}`, type: 'function', function: { name: 'look', arguments: '{}' } }] });
+  const adapter = new FakeAdapter();
+  const app = await createApp(settings, { model, adapter });
+  t.after(() => app.stop());
+  app.ctx.tools.register({ name: 'look', description: 'test', parameters: { type: 'object', properties: {}, additionalProperties: false }, execute: async () => 'nothing' });
+  app.ctx.intake.receive(event('小狼', 1));
+  await app.ctx.chat.idle();
+  assert.deepEqual(model.options.map(option => option?.toolChoice), [undefined, undefined, 'none']);
+  assert.deepEqual(adapter.sent.map(row => row.text), ['没找到原文。']);
 });
 
 test('unknown side-effect result ends the turn before the model can request a repeat', async t => {

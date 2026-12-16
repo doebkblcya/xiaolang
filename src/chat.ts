@@ -143,7 +143,10 @@ async function runTurn(ctx: Context, config: Config, turn: Turn, signal: AbortSi
     log(ctx, 'model_started', turn.id, 'model', modelDetails);
     let response: ModelMessage;
     const imageThinking = reexaminingImage ? config.model.imageInspectThinking : undefined;
-    const options = imageThinking === undefined ? undefined : { thinking: imageThinking !== 'off', ...(imageThinking === 'off' ? {} : { reasoningEffort: imageThinking }) };
+    // The last step may not call tools: the model answers with what it has found instead of the turn failing.
+    const last = step + 1 >= config.limits.steps && tools.length;
+    const options = imageThinking === undefined && !last ? undefined : { ...(imageThinking === undefined ? {} : { thinking: imageThinking !== 'off', ...(imageThinking === 'off' ? {} : { reasoningEffort: imageThinking }) }),
+      ...(last ? { toolChoice: 'none' as const } : {}) };
     try { response = await withUsage(ctx.get('usage'), reexaminingImage ? 'image_inspect' : 'chat', { turn: turn.id, step: step + 1, scope: turn.message.group ? 'group' : 'private' },
       () => abortable(stream ? ctx.model.stream!(structuredClone(messages), tools, signal, delta => stream.write(delta), options)
       : ctx.model.complete(structuredClone(messages), tools, signal, options), signal)); }

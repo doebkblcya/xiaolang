@@ -89,7 +89,7 @@ export class DeepSeekModel implements Model {
             ...(config.reasoningEffort ? { reasoning_effort: config.reasoningEffort } : {}),
             ...(config.topP !== undefined ? { top_p: config.topP } : {}),
           } : config.temperature !== undefined ? { temperature: config.temperature } : {}),
-          ...(config.stop?.length ? { stop: config.stop } : {}), ...(tools.length ? { tools } : {}),
+          ...(config.stop?.length ? { stop: config.stop } : {}), ...(tools.length ? { tools, ...(config.toolChoice ? { tool_choice: config.toolChoice } : {}) } : {}),
           ...(config.logprobs && !write ? { logprobs: true, top_logprobs: config.logprobs } : {}) }),
       });
     } catch {
