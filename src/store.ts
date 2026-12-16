@@ -100,6 +100,12 @@ export class SqliteStore implements Store {
     });
   }
   record(seq: number) { return this.records({ after: seq - 1, before: seq + 1, limit: 1 })[0]; }
+  searchText(session: string, terms: string[], before: number, limit: number, sender?: string): number[] {
+    if (!terms.length && !sender) return [];
+    const like = [...terms.map(() => "json_extract(payload,'$.text') LIKE ? ESCAPE '\\'"), ...(sender ? ["direction='in' AND json_extract(payload,'$.sender')=?"] : [])].join(' AND ');
+    return this.db.prepare(`SELECT seq FROM messages WHERE session=? AND seq<? AND ${like} ORDER BY seq DESC LIMIT ?`)
+      .all(session, before, ...terms.map(term => `%${term.replace(/[\\%_]/g, char => '\\' + char)}%`), ...(sender ? [sender] : []), Math.min(50, Math.max(1, limit))).map(row => Number(row.seq));
+  }
   sessionSeqs(session: string, from: number, through: number): number[] {
     return this.db.prepare('SELECT seq FROM messages WHERE session=? AND seq BETWEEN ? AND ? ORDER BY seq').all(session, from, through).map(row => Number(row.seq));
   }

@@ -488,14 +488,32 @@ export class ChatMemory implements Memory {
           return { ...entry.item, change: entry.change, historical: true, origins: this.sourceLabels(entry.item), current: { version: head.version, content: head.content } };
         }), nextBeforeVersion: args.id && versions.length > 5 ? versions[4]!.item.version : null };
       },
-    }), this.ctx.tools.register({ source: 'xiaolang-memory', name: 'read_chat_history', title: '聊天原文', summary: '查阅历史消息', effect: 'read', description: '查阅聊天原文。提供seq可查看该原文前后；可提供session精确定位某会话；省略则读取当前聊天。返回真实来源、用户和时间。',
-      parameters: { type: 'object', properties: { seq: { type: 'integer', minimum: 1 }, session: { type: 'string', maxLength: 2000 } }, additionalProperties: false },
+    }), this.ctx.tools.register({ source: 'xiaolang-memory', name: 'read_chat_history', title: '聊天原文', summary: '查阅历史消息', effect: 'read',
+      description: '查阅聊天原文，返回seq、真实来源、用户和时间。不知道seq时用query按关键词搜本会话全部原文（空格分隔，须全部包含），或用sender（用户ID）找某人的发言，两者可合用；'
+        + '返回最新的匹配，更早的匹配用返回的before翻页。知道seq（来自搜索、摘要“第a–b条”、记忆来源，可在其他会话）时提供seq，按时间顺序读它所在会话前后count条（默认6，最多20），读长段对话就用最后一条的seq继续往后读。都省略则读取当前聊天最近的消息。',
+      parameters: { type: 'object', properties: { query: { type: 'string', minLength: 1, maxLength: 200 }, sender: { type: 'string', minLength: 1, maxLength: 128 },
+        before: { type: 'integer', minimum: 1 }, seq: { type: 'integer', minimum: 1 }, count: { type: 'integer', minimum: 1, maximum: 20 } }, additionalProperties: false },
       execute: async (args, context) => {
-        const record = args.seq ? this.ctx.store.record(Number(args.seq)) : undefined;
-        const rows = this.ctx.store.records({ session: typeof args.session === 'string' ? args.session : record?.session ?? context.message.session, after: args.seq ? Math.max(0, Number(args.seq) - 6) : undefined, before: args.seq ? Number(args.seq) + 7 : context.message.seq + 1, limit: 12 });
-        const visible = rows.filter(row => !this.repository.suppressed(row.seq));
-        const ordered = args.seq ? visible.sort((a, b) => Math.abs(a.seq - Number(args.seq)) - Math.abs(b.seq - Number(args.seq))) : visible.reverse();
-        return ordered.slice(0, 5).map(row => ({ ...publicSource(row), text: row.text.slice(0, args.seq && row.seq === Number(args.seq) ? 900 : 200), pictures: row.direction === 'in' ? this.images.references(row.message) : [] }));
+        const visible = (rows: ChatRecord[]) => rows.filter(row => !this.repository.suppressed(row.seq));
+        const session = context.message.session;
+        if (typeof args.query === 'string' || typeof args.sender === 'string') {
+          const terms = typeof args.query === 'string' ? args.query.split(/\s+/).filter(Boolean).slice(0, 5) : [];
+          const seqs = (this.ctx.store.searchText?.(session, terms, args.before ? Number(args.before) : context.message.seq, 9,
+            typeof args.sender === 'string' ? args.sender : undefined) ?? []).filter(seq => !this.repository.suppressed(seq));
+          const matches = seqs.slice(0, 8).flatMap(seq => { const row = this.ctx.store.record(seq); return row ? [{ ...publicSource(row), text: row.text.slice(0, 300) }] : []; });
+          return { matches, ...(seqs.length > 8 ? { before: seqs[7] } : {}) };
+        }
+        const count = Math.min(20, Math.max(1, Number(args.count ?? 6))), center = args.seq ? Number(args.seq) : undefined;
+        const record = center ? this.ctx.store.record(center) : undefined;
+        if (center && !record) return [];
+        // A memory source may come from another chat, so a seq is read in its own session. Seqs are global across sessions,
+        // so the window counts that session's messages, not seq numbers.
+        const rows = center
+          ? [...this.ctx.store.records({ session: record!.session, before: center, limit: Math.floor((count - 1) / 2) }),
+            ...this.ctx.store.records({ session: record!.session, after: center - 1, limit: count - Math.floor((count - 1) / 2) })]
+          : this.ctx.store.records({ session, before: context.message.seq + 1, limit: count });
+        return visible(rows).map(row => ({ ...publicSource(row), text: row.text.slice(0, row.seq === center ? 900 : 300),
+          pictures: row.direction === 'in' ? this.images.references(row.message) : [] }));
       },
     }), this.ctx.tools.register({ source: 'xiaolang-memory', name: 'manage_memory', title: '管理记忆', summary: '新增、修改或忘记记忆', effect: 'write', description: '仅当用户明确要求记住、修改或忘记某事时使用。修改/忘记前先search_memory取得id和version。新增/修改value需要content、kind(profile/event)、people(用户ID数组)、sources(真实原文seq数组)、importance(1到5)，修改还需id/version。',
       parameters: { type: 'object', required: ['action'], properties: { action: { type: 'string', enum: ['remember', 'update', 'forget'] }, id: { type: 'string' }, version: { type: 'integer' }, value: { type: 'object', additionalProperties: true } }, additionalProperties: false },

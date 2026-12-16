@@ -115,6 +115,8 @@ export interface Store {
   sessions?(): { session: string; last: number }[];
   /** Seqs of a session's stored messages with from <= seq <= through, ascending. */
   sessionSeqs?(session: string, from: number, through: number): number[];
+  /** Newest seqs of one session before `before` whose text contains every term (and, given a sender, that they sent). */
+  searchText?(session: string, terms: string[], before: number, limit: number, sender?: string): number[];
   /** The seq of a session's `count`-th newest message, or of its oldest when it has fewer. */
   rangeStart?(session: string, count: number): number | undefined;
 }
