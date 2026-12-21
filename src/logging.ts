@@ -84,10 +84,12 @@ export const loggingCleanup: import('./data-cleanup.js').DataCleanup = {
   erase(db, { seqs, exists }) {
     if (!exists('process_logs')) return;
     for (const seq of seqs) {
-      const row = db.prepare('SELECT key FROM messages WHERE seq=?').get(seq);
+      const row = db.prepare('SELECT key,payload FROM messages WHERE seq=?').get(seq);
       if (!row) continue;
       db.prepare("DELETE FROM process_logs WHERE json_extract(body,'$.messageId')=?").run(String(row.key));
-      for (const turn of db.prepare("SELECT id FROM turns WHERE message_key=? OR 'reply:'||id=?").all(String(row.key), String(row.key))) {
+      const owner = JSON.parse(String(row.payload)).turn ?? null;
+      for (const turn of db.prepare("SELECT id FROM turns WHERE message_key=? OR 'reply:'||id=? OR id=?").all(String(row.key), String(row.key), owner)) {
+        if (exists('run_inputs')) db.prepare("DELETE FROM process_logs WHERE json_extract(body,'$.turn') IN (SELECT run_id FROM run_inputs WHERE turn_id=?)").run(String(turn.id));
         db.prepare("DELETE FROM process_logs WHERE json_extract(body,'$.turn')=?").run(String(turn.id));
       }
     }

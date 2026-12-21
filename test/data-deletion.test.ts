@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import * as vec from 'sqlite-vec';
 import { SqliteStore } from '../src/store.js';
-import { MemoryRepository } from '../src/memory-store.js';
+import { MemoryRepository } from './legacy-memory.js';
 import { memoryDefaults } from '../src/memory-config.js';
 import { normalize } from '../src/messages.js';
 import { event, FakeAdapter } from './fixtures.js';

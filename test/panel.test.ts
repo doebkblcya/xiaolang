@@ -116,11 +116,13 @@ test('panel handler enforces local Host, same-origin, read-only methods and boun
 test('panel Key protects pages and APIs, uses an opaque HTTPS session and revokes it on logout', async () => {
   const module = await import(pathToFileURL(resolve('examples/plugins/panel/index.mjs')).href);
   const key = 'a'.repeat(64), host = 'nas.example.com:48393';
-  let writes = 0, cancelled = 0, learned = 0;
+  let writes = 0, cancelled = 0;
   const handle = module.createHandler({ status: () => ({ state: 'ready' }) }, {
     view: () => ({ revision: 'one' }), save: () => { writes++; return { revision: 'two' }; },
   }, { allowedHosts: [host], auth: { keyHash: createHash('sha256').update(key).digest('hex') },
-    persona: { list: () => ({ document: { text: '' }, status: {} }), detail: (id: string) => ({ id, text: '', versions: [{ version: 1, text: '' }] }), mutate: (input: { text: string }) => ({ text: input.text }), learn: async () => { learned++; } },
+    memory: { mutate: (input: unknown) => input },
+    persona: { documents: () => ({ anchor: '小狼', revision: 'v1' }), save: (input: unknown) => input },
+    history: { exportText: (id: string, from: number, until: number) => ({ id, from, until }) },
     reminders: { list: () => ({ items: [], total: 0 }), cancel: () => { cancelled++; return { state: 'cancelled' }; } } });
   async function request(url: string, method = 'GET', body?: unknown, headers: Record<string, string> = {}, encrypted = true) {
     let status = 0, text = '', outputHeaders: Record<string, string> = {};
@@ -145,11 +147,19 @@ test('panel Key protects pages and APIs, uses an opaque HTTPS session and revoke
   assert.equal((await request('/api/status', 'GET', undefined, { cookie })).status, 200);
   assert.ok((await request('/', 'GET', undefined, { cookie })).text.includes('plugin-navigation'));
   const settings = (await request('/api/settings', 'GET', undefined, { cookie })).json();
-  const supplement = await request('/api/persona/supplement', 'GET', undefined, { cookie });
-  assert.equal(supplement.status, 200); assert.equal(supplement.json().versions[0].version, 1);
-  const longSupplement = '猫'.repeat(6000);
-  const saved = await request('/api/persona/mutate', 'POST', { action: 'update', version: 1, text: longSupplement, enabled: true }, { ...post, cookie, 'x-xiaolang-token': settings.writeToken });
-  assert.equal(saved.status, 200); assert.equal(saved.json().text, longSupplement);
+  const persona = await request('/api/persona', 'GET', undefined, { cookie });
+  assert.equal(persona.status, 200); assert.equal(persona.json().revision, 'v1');
+  const body = { revision: 'v1', anchor: '猫'.repeat(6000), replyStyle: '简短' };
+  const authorized = { ...post, cookie, 'x-xiaolang-token': settings.writeToken };
+  assert.equal((await request('/api/persona', 'POST', body, { ...post, cookie })).status, 403);
+  const wiki = { action: 'remember', value: { content: '狼'.repeat(16000) } };
+  assert.equal((await request('/api/memory/mutate', 'POST', wiki, { ...post, cookie })).status, 403);
+  assert.deepEqual((await request('/api/memory/mutate', 'POST', wiki, authorized)).json(), wiki);
+  const saved = await request('/api/persona', 'POST', body, authorized);
+  assert.equal(saved.status, 200); assert.deepEqual(saved.json(), body);
+  const id = 'f'.repeat(64), path = '/api/conversations/' + id + '/export';
+  assert.equal((await request(path, 'POST', {}, { ...post, cookie })).status, 403);
+  assert.deepEqual((await request(path, 'POST', { from: 1, until: 2 }, authorized)).json(), { id, from: 1, until: 2 });
   assert.equal((await request('/api/settings/model', 'POST', {}, { ...post, cookie })).status, 403);
   assert.equal((await request('/api/settings/model', 'POST', {}, { ...post, cookie, 'x-xiaolang-token': settings.writeToken })).status, 200);
   assert.equal(writes, 1);
@@ -158,10 +168,7 @@ test('panel Key protects pages and APIs, uses an opaque HTTPS session and revoke
   assert.equal(cancelled, 0);
   assert.equal((await request('/api/reminders/cancel', 'POST', { id: 'test' }, { ...post, cookie, 'x-xiaolang-token': settings.writeToken })).status, 200);
   assert.equal(cancelled, 1);
-  assert.equal((await request('/api/persona/learn', 'POST', {}, { ...post, cookie })).status, 403);
-  assert.equal(learned, 0);
-  assert.equal((await request('/api/persona/learn', 'POST', {}, { ...post, cookie, 'x-xiaolang-token': settings.writeToken })).status, 202);
-  assert.equal(learned, 1);
+  assert.equal((await request('/api/persona/learn', 'POST', {}, authorized)).status, 405);
   assert.equal((await request('/api/auth/logout', 'POST', {}, { ...post, cookie })).status, 200);
   assert.equal((await request('/api/status', 'GET', undefined, { cookie })).status, 401);
   handle.close();

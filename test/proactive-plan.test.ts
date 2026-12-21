@@ -1,11 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/app.js';
-import { ProactiveTrigger } from '../src/proactive.js';
 import { proactiveDefaults } from '../src/trigger-config.js';
-import { normalize } from '../src/messages.js';
-import { config, event, FakeAdapter, FakeModel } from './fixtures.js';
-import type { Log } from '../src/contracts.js';
+import { config, deferred, event, FakeAdapter, FakeModel } from './fixtures.js';
+import type { Model, ModelMessage, ToolCall } from '../src/contracts.js';
+import { SqliteStore } from '../src/store.js';
 
 function settings() {
   const cfg = config(); cfg.chatEnabled = true;
@@ -30,107 +29,179 @@ test('replying to a known bot receipt triggers immediately, without judging; nes
   assert.equal(adapter.sent.length, 2);
 });
 
-test('a batch selects non-last and multiple targets, generates once and sends to the original authors with a shared snapshot', async t => {
-  const adapter = new FakeAdapter(), cfg = settings();
-  let judgments = 0, generations = 0;
-  const model = new FakeModel(async messages => {
-    if (messages[0]?.content?.startsWith('你负责判断QQ群聊天')) {
-      judgments++;
-      const input = { ...JSON.parse(messages[1]!.content!), ...JSON.parse(messages[2]!.content!) };
-      const body = messages[2]!.content!;
-      assert.ok(messages[1]!.content!.includes('"recent"') && !messages[1]!.content!.includes('"candidates"'), 'history comes first, in its own message');
-      assert.ok(body.indexOf('"candidates"') < body.indexOf('"now"'));
-      assert.deepEqual(input.pending, [1, 2, 3]); assert.equal(input.candidates.length, 3);
-      assert.ok(input.candidates[0].text.includes('第一件事'));
-      assert.ok(!input.recent.some((row: { seq: number }) => input.pending.includes(row.seq)));
-      return { role: 'assistant', content: '{"replies":[{"seq":2,"reason":"可补充"},{"seq":1,"reason":"可以回答"}]}' };
-    }
-    generations++;
-    assert.ok(JSON.stringify(messages).includes('第三条问别人的'));
-    assert.ok(JSON.stringify(messages).includes('contextThrough'));
-    return { role: 'assistant', content: '{"replies":[{"seq":2,"text":"第二个回答"},{"seq":1,"text":"第一个回答"}]}' };
-  });
-  const app = await createApp(cfg, { adapter, model }); t.after(() => app.stop());
-  app.ctx.intake.receive(event('第一件事', 1, 100, 201));
-  app.ctx.intake.receive(event('第二件事', 2, 100, 202));
-  app.ctx.intake.receive(event('第三条问别人的', 3, 100, 203));
+const action = (id: string, name: string, args: object): ToolCall => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+const say = (target: number, messages: string[], final = true) => action(messages.join('-'), 'reply', { target, messages, final });
+
+test('one observation can address several participants, use read tools and send several times', async t => {
+  const adapter = new FakeAdapter();
+  const requests: string[][] = [];
+  const model: Model = { async complete(messages, tools) {
+    requests.push(tools.map(tool => tool.function.name));
+    const calls = requests.length === 1 ? [say(2, ['我翻翻。等下。'], false), action('time', 'current_time', {})]
+      : [say(1, ['找到了'], false), say(2, ['两百', '涨了'])];
+    assert.match(JSON.stringify(messages), /第一件事/);
+    return { role: 'assistant', content: '不对外发送', tool_calls: calls };
+  } };
+  const app = await createApp(settings(), { model, adapter }); t.after(() => app.stop());
+  app.ctx.tools.register({ name: 'write_test', description: 'write', effect: 'write', parameters: { type: 'object' }, async execute() {} });
+  for (const [i, text] of ['第一件事','第二件事','第三件事'].entries()) adapter.receive!(event(text, i+1, 100, 300+i));
   await app.ctx.chat.idle();
-  assert.equal(judgments, 1); assert.equal(generations, 1);
-  assert.deepEqual(adapter.sent.map(row => [row.message.id, row.message.sender, row.text]), [['1', '201', '第一个回答'], ['2', '202', '第二个回答']]);
-  const turns = app.ctx.historyReader.recent(5).items;
-  assert.deepEqual(turns.map(turn => [turn.seq, turn.state]), [[2, 'completed'], [1, 'completed']]);
-  assert.equal(turns[0]?.plan?.id, turns[1]?.id);
-  const records = app.ctx.store.records({ limit: 10 });
-  assert.ok(!records.filter(row => row.direction === 'out').some(row => row.text.includes('"replies"')));
-  assert.deepEqual(records.filter(row => row.direction === 'out').map(row => row.reason), ['proactive', 'proactive'], 'replies remember they were volunteered');
-  const decisions = app.ctx.processLogs.query({ event: 'proactive_decided', limit: 10 }).items;
-  assert.deepEqual(decisions.map(item => item.entry.state), ['selected', 'selected', 'unselected']);
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every(names => names.includes('reply') && names.includes('finish') && !names.includes('write_test')));
+  assert.deepEqual(adapter.sent.map(item => [item.message.seq,item.text,item.part]), [[2,'我翻翻。等下。',0],[1,'找到了',0],[2,'两百',1],[2,'涨了',2]]);
+  const store = app.ctx.store as SqliteStore;
+  assert.deepEqual(store.records({limit:10}).slice(-4).map(row => row.text), adapter.sent.map(row => row.text));
+  const runs = store.recent(3).items.map(item => store.inspectRun(item.id));
+  assert.equal(new Set(runs.map(run => run?.id)).size, 1);
+  assert.ok(runs.every(run => run?.state === 'completed' && run.through_seq === 3));
 });
 
-test('invalid or duplicate selection targets never fall back to the last message; zero selection is valid', async () => {
-  for (const replies of [[], [{ seq: 99, reason: '历史消息' }], [{ seq: 1, reason: '重复' }, { seq: 1, reason: '重复' }]]) {
-    const logs: Log[] = [], sent: number[] = [];
-    const trigger = new ProactiveTrigger({ ...proactiveDefaults, enabled: true, idleMessages: 2 }, {
-      model: new FakeModel(async () => ({ role: 'assistant', content: JSON.stringify({ replies }) })), persona: () => '小狼',
-      history: () => [], imageContext: () => '', report: entry => logs.push(entry),
-    });
-    try {
-      for (let i = 1; i <= 2; i++) trigger.observe({ ...normalize(event(`消息${i}`, i), new FakeAdapter(), [])!, seq: i }, message => sent.push(message.seq));
-      await trigger.idle(); assert.deepEqual(sent, []);
-      assert.equal(logs.some(row => row.code === 'proactive_judge_failed'), replies.length > 0);
-    } finally { await trigger.clear(); }
-  }
+test('invalid targets and plain text cannot leak into QQ; silence is a successful observation', async t => {
+  const adapter = new FakeAdapter(); let step = 0;
+  const model: Model = { async complete() {
+    if (++step === 1) return { role: 'assistant', content: 'draft' };
+    return { role: 'assistant', content: null, tool_calls: [step === 2 ? say(999,['wrong']) : action('end','finish',{})] };
+  } };
+  const app = await createApp(settings(), { model, adapter }); t.after(() => app.stop());
+  for (let i=1;i<=3;i++) adapter.receive!(event('旁听', i));
+  await app.ctx.chat.idle();
+  assert.equal(step, 3);
+  assert.equal(adapter.sent.length, 0);
+  assert.equal(app.ctx.historyReader.recent(1).items[0]?.state, 'completed');
 });
 
-test('active arrivals are judged separately and direct replies do not consume autonomous send quota', async () => {
-  const model = new FakeModel(async () => ({ role: 'assistant', content: '{"replies":[]}' }));
-  const trigger = new ProactiveTrigger({ ...proactiveDefaults, enabled: true, idleSeconds: 60, maxRepliesPerMinute: 1 }, {
-    model, persona: () => '小狼', history: () => [], imageContext: () => '', report() {},
-  });
-  const message = (seq: number) => ({ ...normalize(event(`消息${seq}`, seq), new FakeAdapter(), [])!, seq });
-  try {
-    trigger.queued(message(1), 'quote'); trigger.settled(message(1), true);
-    trigger.observe(message(2), () => {}); trigger.observe(message(3), () => {}); trigger.observe(message(4), () => {});
-    await trigger.idle();
-    assert.equal(model.requests.length, 3);
-    assert.ok(model.requests.every(request => { const input = JSON.parse(request[2]!.content!); return input.mode === 'active' && input.candidates.length === 1; }));
-  } finally { await trigger.clear(); }
+test('a direct summons waits for the active observation and cannot enter its history snapshot', async t => {
+  const cfg = settings(), adapter = new FakeAdapter(), started = deferred(), resume = deferred();
+  cfg.trigger!.proactive!.idleMessages = 1;
+  const seen: string[] = [];
+  const model: Model = { async complete(input, tools) {
+    seen.push(JSON.stringify(input));
+    if (seen.length === 1) {
+      started.resolve();
+      await resume.promise;
+      return { role: 'assistant', content: null, tool_calls: [action('history', 'read_chat_history', { seq: 1, count: 10 })] };
+    }
+    const observing = tools.some(tool => tool.function.name === 'finish');
+    return { role: 'assistant', content: null, tool_calls: [observing ? say(1, ['先说完']) : say(2, ['收到'])] };
+  } };
+  const app = await createApp(cfg, { model, adapter }); t.after(() => app.stop());
+  adapter.receive!(event('闲聊', 1));
+  await started.promise;
+  adapter.receive!(event('小狼 新的要求', 2));
+  resume.resolve();
+  await app.ctx.chat.idle();
+  assert.equal(seen.length, 3);
+  const history = JSON.parse(JSON.parse(seen[1]!).find((item: ModelMessage) => item.role === 'tool').content);
+  assert.equal(history.ok, true);
+  assert.match(JSON.stringify(history.result), /闲聊/);
+  assert.doesNotMatch(seen[1]!, /新的要求/);
+  assert.match(seen[2]!, /新的要求/);
+  assert.deepEqual(adapter.sent.map(item => item.text), ['先说完', '收到']);
 });
 
-test('a malformed item of a multi-reply drops only its own target; nothing valid sends nothing', async t => {
-  for (const [answer, delivered] of [
-    [{ replies: [{ seq: 1, text: 'one' }, { seq: 1, text: 'duplicate' }] }, 0],
-    [{ replies: [{ seq: 1, text: 'one' }, { seq: 99, text: 'unknown' }] }, 1],
-    [{ replies: [{ seq: 1, text: 'missing target' }] }, 1],
-    [{ replies: [{ seq: 1, text: '' }, { seq: 2, text: 'two' }] }, 1],
-    [{ nothing: true }, 0],
-  ] as const) {
-    const cfg = settings(); cfg.trigger!.proactive!.idleMessages = 2;
-    const adapter = new FakeAdapter(), model = new FakeModel(async messages => ({ role: 'assistant', content:
-      JSON.stringify(messages[0]?.content?.startsWith('你负责判断QQ群聊天')
-        ? { replies: [{ seq: 1, reason: '可回答' }, { seq: 2, reason: '可回答' }] } : answer) }));
-    const app = await createApp(cfg, { adapter, model }); t.after(() => app.stop());
-    app.ctx.intake.receive(event('第一个问题', 1)); app.ctx.intake.receive(event('第二个问题', 2)); await app.ctx.chat.idle();
-    assert.equal(adapter.sent.length, delivered);
-    const turns = app.ctx.historyReader.recent(5).items;
-    assert.equal(turns.filter(turn => turn.errorCode === 'proactive_reply_invalid').length, 2 - delivered);
-    assert.equal(turns.filter(turn => turn.state === 'completed').length, delivered);
-  }
+test('a direct request refuses silent completion and reserves the last step for reply', async t => {
+  const cfg = config(), adapter = new FakeAdapter();
+  cfg.limits.steps = 2;
+  const calls: string[][] = [];
+  const model: Model = { async complete(_, tools) {
+    calls.push(tools.map(tool => tool.function.name));
+    return { role: 'assistant', content: null, tool_calls: [calls.length === 1 ? action('end','finish',{}) : say(1,['好了'])] };
+  } };
+  const app = await createApp(cfg, { model, adapter }); t.after(() => app.stop());
+  adapter.receive!(event('你好', 1, null));
+  await app.ctx.chat.idle();
+  assert.deepEqual(calls[1], ['reply']);
+  assert.deepEqual(adapter.sent.map(item => item.text), ['好了']);
 });
 
-test('latest message decisions stay scoped to requested messages and work after a journal restart', async t => {
-  const { LogJournal } = await import('../src/log-journal.js');
-  const { mkdtemp, rm } = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
-  const directory = await mkdtemp(join(tmpdir(), 'xiaolang-decisions-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const path = join(directory, 'logs.sqlite'), first = 'a'.repeat(64), second = 'b'.repeat(64);
-  let journal = new LogJournal(path);
-  journal.append({ code: 'proactive_observing', messageId: first });
-  journal.append({ code: 'proactive_decided', messageId: first, state: 'unselected', targetSeq: 2 });
-  journal.append({ code: 'proactive_decided', messageId: second, state: 'selected', targetSeq: 2 });
-  journal.close(); journal = new LogJournal(path); t.after(() => journal.close());
-  const rows = journal.latest([first], ['proactive_observing', 'proactive_decided']);
-  assert.equal(rows.length, 1); assert.equal(rows[0]?.entry.state, 'unselected');
-  assert.equal(rows[0]?.entry.targetSeq, 2); assert.equal(journal.query().degraded, false);
+test('reply budget is cumulative and a rejected batch sends no partial content', async t => {
+  const adapter = new FakeAdapter();
+  const inputs: string[] = [];
+  const model: Model = { async complete(messages) {
+    inputs.push(messages.at(-1)?.content ?? '');
+    const call = [say(1,['一','二','三','四'], false), say(1,['五','六']), say(1,['五六'])][inputs.length-1]!;
+    return { role: 'assistant', content: null, tool_calls: [call] };
+  } };
+  const app = await createApp(config(), { model, adapter }); t.after(() => app.stop());
+  adapter.receive!(event('小狼', 1));
+  await app.ctx.chat.idle();
+  assert.equal(JSON.parse(inputs[2]!).remaining, 1);
+  assert.deepEqual(adapter.sent.map(item => item.part), [0,1,2,3,4]);
+  assert.equal(adapter.sent.at(-1)?.text, '五六');
+  const quotation = event('引用', 2);
+  quotation.segments.unshift({ type: 'reply', messageId: '1005' });
+  const source = app.ctx.store.admit({ ...app.ctx.store.record(1)!.message, ...quotation, key: 'test-quote' })!;
+  assert.equal(source.segments[0]?.type === 'reply' && source.segments[0].seq, 6);
+});
+
+test('history remains searchable without the memory plugin, within the run and session', async t => {
+  const cfg = config(), adapter = new FakeAdapter();
+  cfg.plugins!.entries.push({ id: 'xiaolang-memory', module: './xiaolang-memory/index.mjs', enabled: false });
+  const app = await createApp(cfg, { model: new FakeModel(), adapter }); t.after(() => app.stop());
+  assert.equal(app.ctx.get('memory'), undefined);
+  adapter.receive!(event('小狼', 1));
+  await app.ctx.chat.idle();
+  adapter.receive!(event('别的群', 2, 101));
+  adapter.receive!(event('下一轮', 3));
+  const message = app.ctx.store.record(1)!.message;
+  const search = (args: object) => app.ctx.tools.execute(action('history', 'read_chat_history', args), message, new AbortController().signal, 2);
+  assert.deepEqual(await search({ seq: 3 }), []);
+  assert.deepEqual(await search({ query: '下一轮', before: 9999 }), { matches: [] });
+  const result = await search({ direction: 'out', fromTime: message.time, before: 9999 }) as { matches: { user: string; text: string }[] };
+  assert.equal(result.matches[0]?.user, adapter.account);
+  assert.equal(result.matches[0]?.text, '收到。');
+});
+
+test('overheard admin messages cannot grant write access to the observing agent', async t => {
+  const cfg = settings(), adapter = new FakeAdapter();
+  cfg.trigger!.proactive!.idleMessages = 1;
+  let writes = 0, step = 0;
+  const model: Model = { async complete() {
+    const call = ++step === 1 ? action('try', 'side_effect', {}) : action('finish', 'finish', {});
+    return { role: 'assistant', content: null, tool_calls: [call] };
+  } };
+  const app = await createApp(cfg, { model, adapter }); t.after(() => app.stop());
+  app.ctx.tools.register({ name: 'side_effect', effect: 'write', access: 'admin', description: 'write', parameters: { type: 'object' },
+    async execute() { writes++; } });
+  adapter.receive!(event('随口一说'));
+  await app.ctx.chat.idle();
+  assert.equal(step, 2);
+  assert.equal(writes, 0);
+  assert.equal(adapter.sent.length, 0);
+});
+
+test('an observation held across a direct request can see the confirmed reply', async t => {
+  const cfg = settings(), adapter = new FakeAdapter();
+  const seen: string[] = [];
+  const model: Model = { async complete(input, tools) {
+    seen.push(JSON.stringify(input));
+    const observing = tools.some(tool => tool.function.name === 'finish');
+    return { role: 'assistant', content: null, tool_calls: [observing ? action('done', 'finish', {}) : say(2, ['已经回答过了'])] };
+  } };
+  const app = await createApp(cfg, { adapter, model }); t.after(() => app.stop());
+  adapter.receive!(event('先前的问题', 1));
+  adapter.receive!(event('小狼 我来问一下', 2));
+  await app.ctx.chat.idle();
+  assert.equal(seen.length, 2);
+  assert.match(seen[1]!, /已经回答过了/);
+  assert.equal(seen[1]!.split('先前的问题').length, 2);
+  assert.equal(adapter.sent.length, 1);
+});
+
+test('direct requests can finish after a confirmed reply without sending filler', async t => {
+  const adapter = new FakeAdapter(), available: boolean[] = [];
+  let receipt;
+  const model: Model = { async complete(input, tools) {
+    available.push(tools.some(tool => tool.function.name === 'finish'));
+    if (available.length === 2) receipt = JSON.parse(input.find(item => item.role === 'tool')!.content!).result;
+    const call = available.length === 1 ? say(1, ['做好了'], false) : action('end', 'finish', {});
+    return { role: 'assistant', content: null, tool_calls: [call] };
+  } };
+  const app = await createApp(config(), { model, adapter }); t.after(() => app.stop());
+  adapter.receive!(event('小狼', 1));
+  await app.ctx.chat.idle();
+  assert.deepEqual(available, [false, true]);
+  assert.deepEqual(receipt, { sent: 1, remaining: 4, receipts: [{ part: 1, id: '1001' }] });
+  assert.equal(adapter.sent.length, 1);
+  assert.equal(app.ctx.historyReader.recent(1).items[0]?.state, 'completed');
 });

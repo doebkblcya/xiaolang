@@ -1,5 +1,5 @@
 import { memoryDefaults, memorySchema } from '../src/memory-config.js';
-import { personaDefaults, personaSchema } from '../src/persona-config.js';
+import { personaDefaults } from '../src/persona-config.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm, stat, readFile } from 'node:fs/promises';
@@ -93,30 +93,29 @@ test('DeepSeek forwards only the parameters effective in the selected thinking m
 });
 
 
-test('legacy plugin settings default to low, retired persona learning keys are dropped, and panel saves both plugins independently', async t => {
+test('legacy plugin settings default to low, retired persona learning keys are dropped, and panel cannot write obsolete persona settings', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'xiaolang-thinking-settings-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const cfg = config(); cfg.database = join(directory, 'chat.sqlite');
-  const oldMemory = { ...memoryDefaults }; delete oldMemory.extractionThinking;
+  const oldMemory = { ...memoryDefaults, imageDescriptionThinking: 'high' as const }; delete oldMemory.extractionThinking;
   // Saved before 2026-12: the retired supplement learning's settings are still in the file.
-  const oldCharacter = { ...personaDefaults, learningThinking: 'low', batchSize: 100, intervalMinutes: 30, maxDailyCalls: 12 } as typeof personaDefaults; delete oldCharacter.exemplarCount;
+  const oldCharacter = { ...personaDefaults, learningThinking: 'low', batchSize: 100, intervalMinutes: 30, maxDailyCalls: 12, learningEnabled: true, exemplarCount: 6, excludedUserIds: [] };
   cfg.memory = oldMemory; cfg.character = oldCharacter;
   const path = join(directory, 'config.json'); await writeFile(path, JSON.stringify(cfg));
   await writeFile(join(directory, 'settings.json'), JSON.stringify({ version: 1, active: { model: cfg.model, memory: oldMemory, character: oldCharacter, secrets: {} } }));
   const store = await ConfigurationStore.load(path, () => {}, () => true, {});
   store.bindPlugins(() => ['xiaolang-memory', 'xiaolang-persona'].map(id => ({ id, title: id, module: 'builtin', kind: 'builtin', state: 'active', dependencies: [], provides: [] })));
-  store.registerPlugin('xiaolang-memory', memorySchema); store.registerPlugin('xiaolang-persona', personaSchema);
+  store.registerPlugin('xiaolang-memory', memorySchema);
   const memory = await store.plugin('xiaolang-memory'), persona = await store.plugin('xiaolang-persona');
   assert.equal((memory.config as Record<string, unknown>).extractionThinking, 'low');
-  assert.equal((persona.config as Record<string, unknown>).learningThinking, undefined); assert.equal((persona.config as Record<string, unknown>).exemplarCount, 6);
-  await store.savePlugin('xiaolang-memory', { revision: memory.revision, config: { ...memory.config as Record<string, unknown>, extractionThinking: 'high', summaryThinking: 'high', imageDescriptionThinking: 'high' } });
+  assert.deepEqual(persona.config, {});
+  await store.savePlugin('xiaolang-memory', { revision: memory.revision, config: { ...memory.config as Record<string, unknown>, extractionThinking: 'high', summaryThinking: 'high' } });
   const fresh = await store.plugin('xiaolang-persona');
-  await assert.rejects(store.savePlugin('xiaolang-persona', { revision: fresh.revision, config: { ...fresh.config as Record<string, unknown>, exemplarCount: 99 } }), { code: 'invalid_plugin_config' });
-  await store.savePlugin('xiaolang-persona', { revision: fresh.revision, config: { ...fresh.config as Record<string, unknown>, exemplarCount: 3 } });
+  await assert.rejects(store.savePlugin('xiaolang-persona', { revision: fresh.revision, config: { exemplarCount: 3 } }), { code: 'plugin_not_configurable' });
   const boot = await ConfigurationStore.load(path, () => {}, () => true, {});
-  assert.equal(boot.config.memory?.extractionThinking, 'high'); assert.equal(boot.config.character?.exemplarCount, 3);
-  assert.equal(boot.config.memory?.summaryThinking, 'high'); assert.equal(boot.config.memory?.imageDescriptionThinking, 'high');
-  assert.equal(boot.config.model.thinking, false); assert.equal(boot.config.character.anchor, oldCharacter.anchor);
+  assert.equal(boot.config.memory?.extractionThinking, 'high'); assert.deepEqual(boot.config.character, personaDefaults);
+  assert.equal(boot.config.memory?.summaryThinking, 'high'); assert.equal(boot.config.memory?.imageDescriptionThinking, undefined);
+  assert.equal(boot.config.model.thinking, false); assert.equal(boot.config.character?.anchor, oldCharacter.anchor);
   await boot.confirm(); assert.equal((await boot.view()).pendingRestart, false);
 });
 

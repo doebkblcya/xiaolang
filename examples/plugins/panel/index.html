@@ -82,7 +82,7 @@
           <button id="conversation-more" class="link conversation-more" hidden>更多会话</button>
         </aside>
         <section class="conversation-main" aria-label="聊天时间线">
-          <div class="conversation-heading"><div><h2 id="conversation-title">选择一个会话</h2><p id="conversation-subtitle" class="muted"></p></div><div class="form-actions"><button id="conversation-summary" class="secondary" disabled>摘要</button><button id="conversation-name" class="secondary" disabled>备注</button><button id="conversation-refresh" class="secondary">刷新</button><details class="action-menu"><summary>更多</summary><div><button id="conversation-delete" class="link" disabled>删除会话</button></div></details></div></div>
+          <div class="conversation-heading"><div><h2 id="conversation-title">选择一个会话</h2><p id="conversation-subtitle" class="muted"></p></div><div class="form-actions"><button id="conversation-summary" class="secondary" disabled>摘要</button><button id="conversation-name" class="secondary" disabled>备注</button><button id="conversation-refresh" class="secondary">刷新</button><details class="action-menu"><summary>更多</summary><div><button id="conversation-export" class="link" disabled>导出文字</button><button id="conversation-delete" class="link" disabled>删除会话</button></div></details></div></div>
           <div class="timeline-toolbar"><button id="message-older" class="link" disabled>查看更早消息</button><span id="message-page-note" class="muted"></span><label class="filter"><input id="message-follow" type="checkbox" checked>跟随新消息</label></div>
           <button id="message-new" class="message-new secondary" hidden>有新消息 ↓</button>
           <div id="message-timeline" class="message-timeline"><p class="empty">选择一个会话</p></div>
@@ -98,30 +98,24 @@
     </section>
     <section id="memories" class="view" hidden>
       <article class="panel">
-        <div class="panel-title"><div><h2>记忆库</h2></div><div class="form-actions"><button id="memory-add" class="primary">添加记忆 <span aria-hidden="true">＋</span></button><button id="memory-config" class="secondary">配置</button><details class="action-menu"><summary>维护</summary><div><button id="memory-process" class="link" aria-label="整理聊天">整理聊天</button><button id="memory-test" class="link" aria-label="测试向量连接">测试向量连接</button><button id="memory-reindex" class="link" aria-label="重建向量索引">重建向量索引</button></div></details></div></div>
+        <div class="panel-title"><div><h2>长期知识 Wiki</h2></div><div class="form-actions"><button id="memory-add" class="primary">新建页面 <span aria-hidden="true">＋</span></button><button id="memory-config" class="secondary">配置</button><details class="action-menu"><summary>维护</summary><div><button id="memory-process" class="link" aria-label="整理聊天">整理聊天</button><button id="memory-reindex" class="link" aria-label="同步 Markdown">同步 Markdown</button></div></details></div></div>
         <p id="memory-status" class="muted" role="status">正在读取…</p>
-        <div class="log-toolbar"><input id="memory-search" type="search" placeholder="搜索记忆" aria-label="搜索记忆"><select id="memory-kind" aria-label="记忆类型"><option value="">全部类型</option><option value="profile">人物资料</option><option value="event">经历与计划</option></select><button id="memory-refresh" class="secondary">查询</button></div>
+        <div class="log-toolbar"><input id="memory-search" type="search" placeholder="搜索记忆" aria-label="搜索记忆"><select id="memory-kind" aria-label="记忆类型"><option value="">全部类型</option><option value="people">人物与关系</option><option value="groups">群聊</option><option value="events">重要事件</option></select><button id="memory-refresh" class="secondary">查询</button></div>
         <div id="memory-list" class="memory-list"></div>
         <div class="pagination"><button id="memory-latest" class="secondary">回到最新</button><button id="memory-older" class="secondary" disabled>查看更早</button></div>
       </article>
     </section>
     <section id="persona" class="view" hidden>
       <form id="persona-prompt-form" class="panel settings-form persona-prompt">
-        <div class="panel-title"><h2>主人格</h2><span class="badge neutral">仅手动修改</span></div>
+        <div class="panel-title"><h2>人设与表达</h2><div class="form-actions"><button id="persona-suggest" class="link" type="button" disabled>载入建议稿</button><button id="persona-restore" class="link" type="button" disabled>恢复上一版</button></div></div>
         <fieldset id="persona-prompt-fields" disabled>
-          <label class="field">System Prompt<textarea name="anchor" rows="6" required spellcheck="false"></textarea></label>
-          <details class="persona-fixed-style"><summary>固定回复风格</summary><label class="field"><span class="sr-only">固定回复风格</span><textarea name="replyStyle" rows="5" required spellcheck="false"></textarea></label></details>
+          <label class="field full">小狼是谁 · persona.md<textarea name="anchor" rows="9" maxlength="8000" required spellcheck="false"></textarea></label>
+          <label class="field full">怎么说话 · style.md<textarea name="replyStyle" rows="7" maxlength="6000" required spellcheck="false"></textarea></label>
         </fieldset>
-        <div class="form-footer"><p id="persona-prompt-message" class="muted" role="status">正在读取…</p><div class="form-actions"><button id="persona-prompt-reset" class="link" type="button" hidden>还原</button><button id="persona-prompt-save" class="primary" type="submit" disabled>保存</button></div></div>
+        <p class="muted">两份文档由你维护。需要参考群聊时，可在聊天记录中选择「更多 → 导出文字」。</p>
+        <details class="persona-fixed-style"><summary>查看已生效的人设提示词</summary><pre id="persona-preview"></pre></details>
+        <div class="form-footer"><p id="persona-prompt-message" class="muted" role="status">正在读取…</p><div class="form-actions"><button id="persona-prompt-reset" class="link" type="button">重新读取</button><button id="persona-prompt-save" class="primary" type="submit" disabled>保存</button></div></div>
       </form>
-      <article id="persona-expression" class="panel persona-prompt">
-        <div class="panel-title"><h2>表达示例</h2><div class="form-actions"><button id="persona-learn" class="link" type="button">立即整理</button><button id="persona-config" class="link" type="button">配置</button></div></div>
-        <p id="persona-status" class="muted" role="status">正在读取…</p>
-        <div id="persona-groups" class="expression-groups"></div>
-        <div class="log-toolbar"><input id="persona-search" type="search" placeholder="搜索示例原文" aria-label="搜索示例"><button id="persona-refresh" class="secondary" type="button">查询</button></div>
-        <div id="persona-pairs" class="expression-pairs"></div>
-        <p id="persona-message" class="muted" role="status"></p>
-      </article>
     </section>
     <section id="tooling" class="view" hidden>
       <div class="tooling-header"><div class="tooling-tabs" role="group" aria-label="工具视图"><button type="button" data-tool-tab="catalog" aria-pressed="true">工具目录 <span id="tool-count" class="count">—</span></button><button type="button" data-tool-tab="activity" aria-pressed="false">执行记录</button></div><div class="form-actions"><button id="tool-access" class="link" type="button" hidden>管理员设置</button><button id="tool-refresh" class="secondary" type="button">刷新</button></div></div>
@@ -191,11 +185,11 @@
         <label class="switch-line"><span><strong>允许主动参与群聊</strong></span><input name="proactiveEnabled" type="checkbox"></label>
         <label class="field">不主动插话的群（黑名单）<textarea name="proactiveGroups" rows="3" placeholder="每行一个 QQ 官方群 OpenID；留空则所有可接收消息的群都允许主动插话"></textarea></label>
         <div class="form-grid">
-          <label class="field full">插话判断思考档位<select name="proactiveThinking" title="关闭时保持快速判断；开启后思考与判断结果共用 8192 Token，最多等待 30 秒；关闭思考时限时 8 秒，输出预算按候选数适度预留。"><option value="off">关闭思考</option><option value="low">低 · low</option><option value="high">高 · high</option><option value="max">最高 · max</option></select></label>
+
           <label class="field">活跃持续时间（秒）<input name="activeSeconds" type="number" min="10" max="1800" required></label>
           <label class="field">旁观收集时间（秒）<input name="idleSeconds" type="number" min="1" max="60" required></label>
-          <label class="field">旁观提前判断条数<input name="idleMessages" type="number" min="1" max="50" required></label>
-          <label class="field">判断参考的最近记录数<input name="historyMessages" type="number" min="5" max="100" required></label>
+          <label class="field">每批观察消息数<input name="idleMessages" type="number" min="1" max="50" required></label>
+
           <label class="field">每分钟参与上限<input name="maxRepliesPerMinute" type="number" min="1" max="30" required></label>
         </div>
 
@@ -207,16 +201,23 @@
   <dialog id="message-processing"><div class="dialog-head"><h2>消息处理</h2><div class="form-actions"><button id="refresh-message-processing" class="secondary">刷新</button><button id="close-message-processing" class="secondary">关闭</button></div></div><div id="message-processing-body"></div></dialog>
   <dialog id="conversation-summary-dialog"><div class="dialog-head"><h2 id="conversation-summary-title">会话摘要</h2><div class="form-actions"><button id="refresh-conversation-summary" class="secondary">刷新</button><button id="close-conversation-summary" class="secondary">关闭</button></div></div><div id="conversation-summary-body" role="status"></div></dialog>
   <dialog id="plugin-detail"><div class="dialog-head"><div><h2 id="plugin-title">插件</h2></div><button id="close-plugin" class="secondary" aria-label="关闭插件详情">关闭</button></div><div id="plugin-detail-body"></div></dialog>
-  <dialog id="memory-detail"><div class="dialog-head"><div><h2>小狼记住的事</h2></div><button id="close-memory" class="secondary">关闭</button></div>
+  <dialog id="memory-detail"><div class="dialog-head"><div><h2>Wiki 页面</h2></div><button id="close-memory" class="secondary">关闭</button></div>
     <form id="memory-form"><div class="form-grid">
-      <label class="field full">记忆内容<textarea name="content" rows="5" required maxlength="2000"></textarea></label>
-      <label class="field">类型<select name="kind"><option value="profile">人物资料</option><option value="event">经历与计划</option></select></label>
-      <label class="field">重要程度<input name="importance" type="number" min="1" max="5" required value="3"></label>
-      <label class="field full">关联用户 ID<textarea name="people" rows="2" placeholder="每行一个；使用聊天记录里的用户ID"></textarea></label>
-      <label class="field">有效期<input name="validUntil" type="datetime-local"></label>
-      <label class="filter"><input name="pinned" type="checkbox">置顶保留</label>
-    </div><p id="memory-form-message" class="muted" role="status"></p><div class="form-actions"><button id="memory-forget" type="button" class="secondary">删除这条记忆</button><button type="submit" class="primary">保存记忆</button></div></form>
+      <label class="field full">Markdown 正文<textarea name="content" rows="12" required maxlength="16000"></textarea></label>
+      <label class="field">类型<select name="kind"><option value="people">人物与关系</option><option value="groups">群聊</option><option value="events">重要事件</option></select></label>
+      <label class="field">用户 ID、群 ID 或事件名<input name="key" required maxlength="128"></label>
+      <label class="field full">同一会话的来源消息编号（seq，用空格分隔，已有来源保留）<input name="sources" required></label>
+    </div><p id="memory-form-message" class="muted" role="status"></p><div class="form-actions"><button id="memory-forget" type="button" class="secondary">遗忘整页</button><button type="submit" class="primary">保存页面</button></div></form>
     <div id="memory-history"></div><div id="memory-sources"></div>
+  </dialog>
+  <dialog id="export-dialog">
+    <div class="dialog-head"><h2 id="export-title">导出文字</h2><button id="export-close" class="secondary">关闭</button></div>
+    <form id="export-form">
+      <label class="field">起始日期<input name="from" type="date" required></label>
+      <label class="field">结束日期（含当天）<input name="to" type="date" required></label>
+      <p class="muted">按北京时间导出 JSONL。发言人用代号代替，正文可能含个人信息，请在交给外部模型前检查。</p>
+      <p id="export-message" role="status"></p><button type="submit" class="primary">下载到本机</button>
+    </form>
   </dialog>
   <dialog id="conversation-name-dialog"><div class="dialog-head"><h2>会话备注</h2><button id="close-conversation-name" class="secondary">关闭</button></div>
     <form id="conversation-name-form"><label class="field">备注名称<input name="alias" maxlength="80" autocomplete="off"></label><p id="conversation-name-message" class="muted" role="status"></p><button type="submit" class="primary">保存备注</button></form>

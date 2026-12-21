@@ -5,8 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { UsageMeter, withUsage, usageWindow } from '../src/usage.js';
 import { DeepSeekModel } from '../src/model.js';
-import { BailianEmbeddings } from '../src/embedding.js';
-import { memoryDefaults } from '../src/memory-config.js';
 import { config } from './fixtures.js';
 
 const signal = () => new AbortController().signal;
@@ -50,19 +48,6 @@ test('streaming captures final usage-only frames once; truncated output and inte
   assert.equal(requestedUsage, true);
   const view = meter.view(); assert.equal(view.summary.calls, 3); assert.equal(view.summary.total, 300); assert.equal(view.summary.failures, 2);
   assert.equal(view.summary.unknown, 0);
-});
-
-test('embedding batches count provider tokens, including total-only usage, and inherit the enclosing turn', async t => {
-  const meter = new UsageMeter(':memory:'); t.after(() => meter.close());
-  const settings = { ...memoryDefaults, embeddingDimensions: 2 };
-  const embeddings = new BailianEmbeddings(settings, 'fake', (async (_url, init) => {
-    const input = JSON.parse(String(init?.body)).input as string[];
-    return Response.json({ data: input.map((_, index) => ({ index, embedding: [1, 2] })), usage: { total_tokens: input.length * 8 } });
-  }) as typeof fetch, meter);
-  await withUsage(meter, 'chat', { turn: 'turn-two' }, () => withUsage(meter, 'embedding_index', {}, () => embeddings.embed(Array(11).fill('word'), signal())));
-  const view = meter.view({ provider: 'bailian' });
-  assert.equal(view.summary.calls, 2); assert.equal(view.summary.input, 88); assert.equal(view.summary.output, 0); assert.equal(view.summary.total, 88);
-  assert.ok(view.items.every(row => row.purpose === 'embedding_index' && row.turn === 'turn-two'));
 });
 
 test('usage persists across restart, marks unfinished attempts unknown, and rejects unbounded filters', t => {

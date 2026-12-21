@@ -191,8 +191,7 @@ export class ConfigurationStore implements Configuration {
     if (!info) throw new Failure('plugin_not_found');
     const configured = config.plugins?.entries.find(item => item.id === id);
     const special = id === 'xiaolang-memory' ? { id, module: 'builtin', config: { ...memoryDefaults, ...config.memory, apiKey: settings.secrets.embedding ?? this.environment.BAILIAN_API_KEY ?? '' } as Fields }
-      : id === 'xiaolang-persona' ? { id, module: 'builtin', config: personaSettings(config) as unknown as Fields }
-      : id === 'xiaolang-output' ? { id, module: 'builtin', config: config.output as unknown as Fields }
+      : id === 'xiaolang-output' ? { id, module: 'builtin', config: { tidy: config.output?.tidy ?? true } as Fields }
       : toolingSections[id] ? { id, module: 'builtin', config: (config.tooling ?? toolingDefaults)[toolingSections[id]!] as unknown as Fields }
       : undefined;
     const entry = configured || special ? { ...special, ...configured, config: { ...special?.config, ...configured?.config } } : undefined;
@@ -251,9 +250,6 @@ export class ConfigurationStore implements Configuration {
           if (typeof apiKey === 'string' && apiKey.trim()) next.secrets.embedding = apiKey.trim();
           const legacy = known(memory, memoryDefaults);
           if (legacyCompatible('memory', legacy)) next.memory = legacy as unknown as Config['memory'];
-        } else if (id === 'xiaolang-persona') {
-          const legacy = known(values, personaSettings(this.config));
-          if (legacyCompatible('character', legacy)) next.character = legacy as unknown as Config['character'];
         }
         else if (id === 'xiaolang-output') next.output = values as unknown as Config['output'];
         else if (toolingSections[id]) {

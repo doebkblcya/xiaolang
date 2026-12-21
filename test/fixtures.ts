@@ -38,7 +38,15 @@ export class FakeModel implements Model {
   async complete(messages: ModelMessage[], tools: ToolSchema[], signal: AbortSignal, options?: ModelOptions): Promise<ModelMessage> {
     this.requests.push(structuredClone(messages));
     this.options.push(structuredClone(options));
-    return this.reply(messages, tools, signal);
+    const response = await this.reply(messages, tools, signal);
+    // Concise text fixtures represent a single final reply. Raw protocol tests use Model directly.
+    if (response.content && !response.tool_calls && tools.some(tool => tool.function.name === 'reply')) {
+      const current = messages.findLast(message => message.role === 'user' && message.content?.includes('可回复的目标 seq：'));
+      const target = Number(current?.content?.match(/可回复的目标 seq：(\d+)/)?.[1]);
+      return { ...response, content: null, tool_calls: [{ type: 'function', id: 'reply-' + this.requests.length,
+        function: { name: 'reply', arguments: JSON.stringify({ target, messages: [response.content], final: true }) } }] };
+    }
+    return response;
   }
 }
 export function deferred<T = void>() {

@@ -8,6 +8,8 @@ import { pathToFileURL } from 'node:url';
 import type { Config } from './config.js';
 import type { Adapter, Configuration, ConversationView, IncomingMessage, Log, Model, PluginInfo } from './contracts.js';
 import { emitLog, log, messageLog } from './contracts.js';
+import { Conversation } from './conversation.js';
+import { historyTool } from './history-tool.js';
 import { chatPlugin } from './chat.js';
 import { faultFeedbackPlugin } from './fault-feedback.js';
 import { inspectMessage } from './messages.js';
@@ -17,8 +19,6 @@ import { SqliteStore } from './store.js';
 import { ToolRegistry } from './tools.js';
 import { toolingDefaults, toolingSchemas } from './tooling-config.js';
 import { Sender, outputSchema } from './output.js';
-import type { Embeddings } from './embedding.js';
-import type { Reranker } from './rerank.js';
 import { abortable, check, code, Failure } from './errors.js';
 import { checkPlugins, configurePlugins } from './plugins.js';
 import { builtinTitles, externalTitles, pluginEntries, builtinEnabled } from './plugin-catalog.js';
@@ -31,6 +31,9 @@ export const storePlugin: Plugin.Object<Config> & { panel: import('./panel.js').
     const store = new SqliteStore(config.database, ctx.xiaolangHost.cleanups);
     ctx.effect(() => () => store.close());
     ctx.provide('store', store);
+    const conversation = new Conversation(ctx, store, config);
+    ctx.provide('conversation', conversation);
+    ctx.effect(() => () => conversation.stop());
     const nameConversation = async (item: ConversationView) => {
       const adapter = ctx.get('adapter');
       if (item.scope !== 'group' || adapter?.platform !== item.platform || adapter.account !== item.account || !adapter.groupName) return item;
@@ -41,6 +44,7 @@ export const storePlugin: Plugin.Object<Config> & { panel: import('./panel.js').
       return item;
     };
     ctx.provide('historyReader', {
+      exportText: (id, from, until) => store.exportText(id, from, until),
       deleteData: async input => {
         await ctx.parallel('xiaolang/before-delete', input);
         const result = store.deleteData(input);
@@ -54,9 +58,8 @@ export const storePlugin: Plugin.Object<Config> & { panel: import('./panel.js').
       },
       timeline: async (id, before) => {
         const page = store.timeline(id, before);
-        const memory = ctx.get('memory');
         for (const item of page.items) if (item.direction === 'in') {
-          try { item.images = memory?.imageDetails?.(item); } catch { /* Optional image metadata cannot prevent browsing. */ }
+          try { item.images = conversation.images.details(item); } catch { /* Optional image metadata cannot prevent browsing. */ }
         }
         return { ...page, conversation: await nameConversation(page.conversation) };
       },
@@ -96,7 +99,11 @@ export const toolsPlugin: Plugin.Object<Config> & { panel: import('./panel.js').
   panel: { pages: [{ id: 'tooling', title: '工具与行动', view: 'tooling' }] },
   name: 'xiaolang-tools', apply(ctx, config) {
     ctx.get('configuration')?.registerPlugin('xiaolang-tools', toolingSchemas.access);
-    ctx.provide('tools', new ToolRegistry((config.tooling ?? toolingDefaults).access.adminIds));
+    const tools = new ToolRegistry((config.tooling ?? toolingDefaults).access.adminIds);
+    ctx.provide('tools', tools);
+    if (ctx.get('store')) ctx.effect(() => tools.register(historyTool(ctx)));
+    const conversation = ctx.get('conversation');
+    if (conversation) ctx.effect(() => tools.register(conversation.imageTool()));
   },
 };
 export const outputPlugin: Plugin.Object<Config> = {
@@ -113,8 +120,6 @@ export interface AppOptions {
   configuration?: Configuration;
   embeddingKey?: string;
   memoryModel?: Model;
-  embeddings?: Embeddings;
-  reranker?: Reranker;
   imageFetch?: typeof fetch;
   webFetch?: typeof fetch;
 }
@@ -173,7 +178,7 @@ export async function createApp(config: Config, options: AppOptions) {
     state = 'stopped';
     beforeReady.length = 0;
     const active = ctx.get('chat');
-    try { await Promise.all([typeof active?.stop === 'function' ? active.stop() : undefined, ctx.get('reminders')?.stop(), ctx.get('persona')?.stop()]); }
+    try { await Promise.all([typeof active?.stop === 'function' ? active.stop() : undefined, ctx.get('reminders')?.stop(), ctx.get('conversation')?.stop()]); }
     finally {
       try { if (typeof adapter?.stop === 'function') await adapter.stop(); }
       finally {
@@ -187,8 +192,8 @@ export async function createApp(config: Config, options: AppOptions) {
   try {
     await mount(loggingPlugin, { database: config.database, settings: config.logging, report: options.report, write: options.writeLog,
       secrets: [...(options.secrets ?? []), ...(options.apiKey ? [options.apiKey] : []), ...(options.embeddingKey ? [options.embeddingKey] : [])] });
-    await mount(storePlugin, config);
     await mount(usagePlugin, config);
+    await mount(storePlugin, config);
     if (options.configuration) await mount({ name: 'xiaolang-configuration', apply(context) {
       context.provide('configuration', options.configuration!);
     } }, undefined);
@@ -209,6 +214,7 @@ export async function createApp(config: Config, options: AppOptions) {
     }
     if (config.chatEnabled && !config.plugins?.chat) chat = await mount(chatPlugin, config);
     const plugins: PluginStatus[] = loader ? await checkPlugins(ctx, loading, config.chatEnabled) : [];
+    ctx.get('conversation')?.start();
     adapter = ctx.get('adapter');
     if (adapter && (typeof adapter.start !== 'function' || typeof adapter.stop !== 'function' || typeof adapter.reply !== 'function'
       || typeof adapter.platform !== 'string' || !adapter.platform || adapter.platform.length > 64

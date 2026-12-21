@@ -41,7 +41,7 @@ export class ToolRegistry implements Tools {
     return result.filter((_, index) => this.providers.get(entries[index]!.id) === entries[index]);
   }
   register(tool: Tool): () => void {
-    if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(tool.name) || this.entries.has(tool.name)) throw new Failure('invalid_tool_registration');
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(tool.name) || this.entries.has(tool.name) || ['reply','finish'].includes(tool.name)) throw new Failure('invalid_tool_registration');
     if (tool.access && !['everyone', 'admin'].includes(tool.access)) throw new Failure('invalid_tool_registration');
     if (tool.timeoutMs !== undefined && (!Number.isInteger(tool.timeoutMs) || tool.timeoutMs < 1 || tool.timeoutMs > 180000)) throw new Failure('invalid_tool_registration');
     for (const key of ['title', 'summary', 'owner'] as const) if (tool[key] !== undefined && (typeof tool[key] !== 'string' || tool[key]!.length > (key === 'summary' ? 500 : 120))) throw new Failure('invalid_tool_registration');
@@ -70,7 +70,7 @@ export class ToolRegistry implements Tools {
       type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.parameters },
     }));
   }
-  async execute(call: ToolCall, message: Message, signal: AbortSignal): Promise<unknown> {
+  async execute(call: ToolCall, message: Message, signal: AbortSignal, through?: number): Promise<unknown> {
     check(signal);
     const entry = this.entries.get(call.function.name);
     if (!entry) throw new Failure('tool_unavailable');
@@ -87,7 +87,7 @@ export class ToolRegistry implements Tools {
       return await abortable(Promise.resolve().then(() => {
         check(combined);
         started = true;
-        return entry.tool.execute(args, { message, signal: combined });
+        return entry.tool.execute(args, { message, signal: combined, through });
       }), combined);
     } catch (error) {
       const unknown = started && (entry.tool.effect ?? 'write') === 'write';

@@ -52,9 +52,19 @@ sqlite3 "$DB" ".timeout 10000" ".backup '$WORK/data/xiaolang.sqlite'" || fail "s
 [[ "$(sqlite3 "$WORK/data/xiaolang.sqlite" 'PRAGMA quick_check;')" == ok ]] || fail "snapshot failed quick_check"
 
 # Everything except the live database files is small and copied as-is.
-for item in data/settings.json data/panel-auth.json data/skills config.local.json .env compose.yml plugins; do
+for item in data/settings.json data/panel-auth.json data/persona data/wiki data/skills config.local.json .env compose.yml plugins; do
   [[ -e "$APP_DIR/$item" ]] && cp -a "$APP_DIR/$item" "$WORK/$item"
 done
+
+# Detect a concurrent Wiki commit between the SQLite snapshot and Markdown copy.
+if [[ "$(sqlite3 "$WORK/data/xiaolang.sqlite" "SELECT count(*) FROM sqlite_master WHERE name='wiki_pages'")" == 1 ]]; then
+  wiki_versions() {
+    sqlite3 "$1" ".timeout 10000" "SELECT id,updated,dirty FROM wiki_pages ORDER BY id; SELECT id FROM wiki_removed ORDER BY id;"
+  }
+  snapshot_versions="$(wiki_versions "$WORK/data/xiaolang.sqlite")" || fail "cannot check Wiki snapshot"
+  live_versions="$(wiki_versions "$DB")" || fail "cannot check Wiki versions"
+  [[ "$snapshot_versions" == "$live_versions" ]] || fail "Wiki changed during backup, retry"
+fi
 
 ARCHIVE="$BACKUP_DIR/xiaolang-backup-$STAMP.tar.gz"
 tar -czf "$ARCHIVE" -C "$WORK" . || fail "tar failed"

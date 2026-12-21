@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const usageNames = { chat: '聊天回复', proactive: '插话判断', memory_extract: '记忆提炼', memory_summary: '聊天摘要', persona_learn: '表达学习（已停用）',
+const usageNames = { chat: '聊天回复', proactive: '主动参与', memory_extract: 'Wiki 整理', memory_summary: '聊天摘要', persona_learn: '表达学习（已停用）',
   image_description: '图片描述', image_inspect: '重看图片', embedding_recall: '向量检索', embedding_index: '记忆向量入库', embedding_test: '向量连接测试', embedding_expression: '表达示例检索', decision: '判断模型', rerank: '记忆重排序',
   web_search: '网页搜索', web_fetch: '网页阅读', other: '其他调用' };
 const words = { connected: '已连接', disconnected: '已断开', starting: '启动中', ready: '已就绪', stopping: '停止中', failed: '失败', error: '连接异常',
@@ -55,7 +55,7 @@ function showView(requested, fromHistory = false) {
   if (view === 'overview') { refreshSystem(); refreshHome(); }
   if (view === 'chats') refreshChats();
   if (view === 'memories') refreshMemory();
-  if (view === 'persona') { loadPersonaPrompt(); refreshPersona(); }
+  if (view === 'persona') loadPersonaPrompt();
   if (view === 'tooling') refreshTools();
   if (view === 'reminders') refreshReminders();
   if (view === 'logs') { renderLogs(); if (!logHistory) refreshLogs(); }
@@ -254,7 +254,9 @@ async function openDetail(id) {
     const body = $('detail-body'), meta = element('div', 'detail-meta');
     meta.append(badge(detail.state), element('span', '', time(detail.received, true)), element('span', '', reasons[detail.reason] ?? detail.reason));
     body.replaceChildren(meta, element('p', 'mono', `轮次 ${detail.id}`));
-    if (detail.plan) body.append(detailSection('插话目标', detail.plan.replies.map(reply => `消息 ${reply.seq}：${reply.reason}`).join('\n') + `\n上下文截至 ${detail.plan.through}；共用生成轮次 ${detail.plan.id}`));
+    if (detail.run) body.append(detailSection('本轮执行', `输入消息 ${detail.run.inputs.join('、')}\n上下文截至 ${detail.run.through} · ${detail.run.state}\n${detail.run.id}`));
+    else if (detail.plan) body.append(detailSection('插话目标', detail.plan.replies.map(reply => `消息 ${reply.seq}：${reply.reason}`).join('\n') + `\n上下文截至 ${detail.plan.through}；共用生成轮次 ${detail.plan.id}`));
+    if (detail.run?.personaRevision) meta.append(element('span', 'mono', '人设 ' + detail.run.personaRevision.slice(0, 10)));
     if (detail.errorCode) body.append(element('p', 'error-box', `失败原因：${detail.errorCode}。发送结果未知时不会自动重发，请核对 QQ。`));
     body.append(detailSection(`收到消息${detail.inputTruncated ? '（已截断）' : ''}`, detail.input || '（非文字消息）'));
     body.append(detailSection(`已确认回复${detail.replyTruncated ? '（已截断）' : ''}`, detail.reply || '尚无已确认发送的回复', 'reply'));
@@ -263,17 +265,17 @@ async function openDetail(id) {
       for (const send of detail.sends) { const row = element('div', 'send-line'); row.append(element('span', 'muted', send.kind === 'feedback' ? '故障提示 ' : `第 ${send.part} 段 `), badge(send.state), element('p', '', send.text)); if (send.receipt) row.append(element('div', 'mono', `回执 ${send.receipt}`)); section.append(row); }
       body.append(section);
     }
-    try { const recall = await get(`/api/memory-recalls/${encodeURIComponent(detail.plan?.id ?? id)}`);
+    try { const recall = await get(`/api/memory-recalls/${encodeURIComponent(detail.run?.id ?? detail.plan?.id ?? id)}`);
       if (selected === id && (recall.items?.length || recall.summary)) body.append(detailSection('本轮使用的记忆与摘要', [recall.summary ? `摘要：${recall.summary}` : '', ...(recall.items ?? []).map(item => `${item.content}\n记忆 ${item.id} · 来源 ${item.sources.join(', ')}`)].filter(Boolean).join('\n\n')));
       if (selected === id && recall.plan) {
-        const names = { system: '系统提示与工具', current: '当前消息', recent: '最近原文', summary: '摘要分段', recall: '召回记忆', older: '更早原文' };
+        const names = { system: '系统提示与工具', current: '当前消息', recent: '最近原文', summary: '摘要分段', recall: '关系印象', older: '更早原文' };
         body.append(detailSection('本轮输入分配', [`合计 ${numberText(recall.plan.used)} / ${numberText(recall.plan.budget)} Token`,
           ...Object.entries(recall.plan.sections).map(([key, section]) => `${names[key] ?? key}：${numberText(section.tokens)} Token${section.dropped ? ` · 放不下 ${section.dropped} 项` : ''}`)].join('\n')));
       }
     } catch { /* Older server versions may not expose memories. */ }
     if (detail.tools.length) body.append(detailSection('工具调用', detail.tools.map(tool => `${tool.name} · ${words[tool.state] ?? tool.state}`).join('\n')));
     try {
-      const usage = await get(`/api/usage?range=all&turn=${encodeURIComponent(detail.plan?.id ?? id)}`);
+      const usage = await get(`/api/usage?range=all&turn=${encodeURIComponent(detail.run?.id ?? detail.plan?.id ?? id)}`);
       if (selected === id) body.append(detailSection('本轮 API 用量', usage.summary.calls ? [
         `合计 ${numberText(usage.summary.total)} Token · ${usage.summary.calls} 次请求${usage.summary.unknown ? ` · ${usage.summary.unknown} 次用量未知` : ''}`,
         ...usage.byPurpose.map(row => `${usageNames[row.purpose] ?? row.purpose}：输入 ${numberText(row.input)}，输出 ${numberText(row.output)}，合计 ${numberText(row.total)} Token`),
@@ -320,9 +322,11 @@ const settingsErrors = {
   model_empty_response: '模型未返回有效内容。', model_invalid_json: '模型返回格式异常。', model_http_429: '模型请求过于频繁。', cancelled: '处理已中断。',
   data_busy: '小狼正在处理消息或发送提醒，请稍后再删。', message_not_found: '这条消息已经不存在，请刷新。', invalid_delete_request: '删除请求无效，请刷新后重试。',
   conversation_conflict: '会话备注已被修改，请关闭窗口重新编辑。', invalid_conversation_request: '备注最多 80 字，不能包含换行。', conversation_not_found: '会话已不存在，请刷新列表。',
-  invalid_persona_request: '请求格式不正确。', persona_not_found: '找不到这条示例，可能已随聊天记录删除。', persona_disabled: '从群聊学习表达尚未开启。',
+  invalid_persona_request: '两份文档都需要有效内容，请检查长度和格式。', persona_not_found: '暂无可恢复的版本。',
+  persona_exceeds_context: '人设与表达超出当前模型的上下文预算，请缩短内容。',
+  persona_conflict: '文件已被修改，草稿已保留。请复制草稿后重新读取。', persona_unavailable: '人设插件未启用。', export_too_large: '导出超过 4 MiB，请缩短日期范围。',
   reminder_not_found: '这条提醒已不存在，请刷新列表。', invalid_reminder_request: '提醒参数不正确。', reminders_unavailable: '定时提醒服务暂时不可用。',
-  memory_conflict: '记忆已更新，请关闭详情重新读取后再修改。', invalid_memory_request: '记忆字段填写不正确，请检查内容、用户ID或有效期。', memory_not_found: '这条记忆已不存在。', memory_disabled: '记忆功能尚未启用，请先在插件配置中开启并应用。', embedding_key_missing: '尚未配置百炼 API Key。', embedding_http_401: '百炼鉴权失败，请检查 API Key 和业务空间地址。', embedding_http_403: '百炼未授权此模型，请检查模型权限和地址。', embedding_http_404: '百炼地址或模型标识不正确。', embedding_network: '向量服务暂时无法连接或请求超时。', rerank_timeout: '记忆重排序超时，本轮只召回强匹配。', rerank_network: '记忆重排序服务暂时无法连接。', rerank_http_401: '百炼重排序鉴权失败，请检查 API Key。', rerank_http_403: '百炼未授权重排序模型，请检查模型权限。', rerank_http_404: '重排序地址或模型标识不正确。', rerank_invalid_response: '重排序返回格式不正确。', memory_batch_skipped: '有一批聊天连续 3 次整理失败，已跳过。', settings_conflict: '配置已被其他页面修改，请重新读取后再保存。', settings_busy: '配置正在保存或应用，请稍后重试。',
+  memory_conflict: '记忆已更新，请关闭详情重新读取后再修改。', invalid_memory_request: '请检查页面、身份和来源消息编号。', memory_not_found: '这条记忆已不存在。', memory_disabled: '记忆功能尚未启用，请先在插件配置中开启并应用。', invalid_memory_source: '请检查消息编号及页面所属会话。', wiki_unsafe_path: 'Wiki 文件路径异常，请检查目录和文件。', wiki_incomplete: '本批修订未完成，稍后自动重试。', settings_conflict: '配置已被其他页面修改，请重新读取后再保存。', settings_busy: '配置正在保存或应用，请稍后重试。',
   chat_busy: '小狼正在处理消息，请等回复结束后再应用。已保存的配置不会丢失。', no_pending_settings: '没有需要应用的新配置。',
   invalid_config: '参数不符合范围，请检查表单。', invalid_qq_config: 'QQ 配置不完整或超出范围，请检查。',
   invalid_saved_settings: '配置不符合要求，请检查字段和填写范围。', invalid_secret: '密钥格式不正确，请检查是否包含换行。',
@@ -381,9 +385,9 @@ function fillSettings(data, sections = ['model', 'qq', 'trigger']) {
       for (const name of ['privateReply', 'groupMention', 'groupReply', 'groupKeywords']) form.elements.namedItem(name).checked = values[name];
       formValue(form, 'words', (values.words ?? []).join('\n'));
       form.elements.namedItem('proactiveEnabled').checked = values.proactive.enabled;
-      formValue(form, 'proactiveThinking', values.proactive.thinking ?? 'off');
+
       formValue(form, 'proactiveGroups', values.proactive.excludedGroupIds.join('\n'));
-      for (const name of ['activeSeconds', 'idleSeconds', 'idleMessages', 'historyMessages', 'maxRepliesPerMinute']) formValue(form, name, values.proactive[name]);
+      for (const name of ['activeSeconds', 'idleSeconds', 'idleMessages', 'maxRepliesPerMinute']) formValue(form, name, values.proactive[name]);
       for (const control of form.elements) control.disabled = values.supported === false;
       $('trigger-provider').textContent = values.supported === false ? '使用外部替换插件' : '内置默认插件';
       formMessage(section, values.supported === false ? '使用外部触发配置' : '');
@@ -428,8 +432,8 @@ for (const section of ['model', 'qq', 'trigger']) {
       connectTimeoutMs: Number(control('connectTimeoutSeconds')) * 1000, groupIds: lines(control('groupIds')) };
     else value = { privateReply: form.elements.namedItem('privateReply').checked, groupMention: form.elements.namedItem('groupMention').checked, groupReply: form.elements.namedItem('groupReply').checked,
       groupKeywords: form.elements.namedItem('groupKeywords').checked, words: [...new Set(lines(control('words')))],
-      proactive: { enabled: form.elements.namedItem('proactiveEnabled').checked, thinking: control('proactiveThinking'), excludedGroupIds: [...new Set(lines(control('proactiveGroups')))],
-        ...Object.fromEntries(['activeSeconds', 'idleSeconds', 'idleMessages', 'historyMessages', 'maxRepliesPerMinute'].map(name => [name, Number(control(name))])) } };
+      proactive: { enabled: form.elements.namedItem('proactiveEnabled').checked, excludedGroupIds: [...new Set(lines(control('proactiveGroups')))],
+        ...Object.fromEntries(['activeSeconds', 'idleSeconds', 'idleMessages', 'maxRepliesPerMinute'].map(name => [name, Number(control(name))])) } };
     const button = form.querySelector('button[type="submit"]'); button.disabled = true;
     try {
       const result = await settingsRequest(`/api/settings/${section}`, { revision: settings.revision, value, ...(section === 'trigger' ? {} : { secret: control('secret') }) });
@@ -489,6 +493,7 @@ function renderPlugin(detail) {
     line.append(text, enabled); form.append(line);
   }
   for (const [name, definition] of Object.entries(detailDeclarations[detail.id] ? {} : detail.schema?.properties ?? {})) {
+    if (detail.id === 'xiaolang-memory' && /^(embedding|recall|rerank|apiKey)/.test(name)) continue;
     const toggle = definition.type === 'boolean', multiline = definition.type === 'array' || definition.type === 'string' && definition.maxLength > 4096;
     const label = element('label', toggle ? 'switch-line field-switch full' : `field${multiline || definition.maxLength > 512 ? ' full' : ''}`), required = detail.schema.required?.includes(name);
     label.append(element('span', '', definition.title || name));
@@ -528,6 +533,7 @@ function renderPlugin(detail) {
         payload.config = {};
         for (const [name, definition] of Object.entries(detail.schema.properties)) {
           const input = form.elements.namedItem(name);
+          if (!input) { if (!definition.writeOnly && detail.config[name] !== undefined) payload.config[name] = detail.config[name]; continue; }
           if (definition.type === 'boolean') payload.config[name] = input.checked;
           else if (definition.writeOnly) { if (input.value.trim()) payload.config[name] = input.value.trim(); }
           else if (input.value !== '') payload.config[name] = definition.type === 'array' ? input.value.split(/\r?\n/).map(item => item.trim()).filter(Boolean)
@@ -681,12 +687,11 @@ async function refreshMemory() {
     if (memoryBefore) params.set('before', memoryBefore);
     const data = await get(`/api/memory?${params}`), state = data.status;
     memoryNext = data.next; $('memory-older').disabled = !data.next;
-    const vector = state.vectorState === 'ready' ? '混合检索可用' : state.vectorState === 'missing_key' ? '未配置百炼密钥 · 当前仅关键词检索' : '当前使用关键词检索';
-    $('memory-status').textContent = `${state.enabled ? '已启用' : '已停用'} · ${state.total} 条记忆 · ${state.indexed} 已索引 · ${state.segments} 段摘要${state.summary?.working ? ' · 正在整理摘要' : ''}${state.summary?.error ? ` · 摘要出错 ${state.summary.error}` : ''}${state.vectorState === 'ready' ? '' : ` · ${vector}`}${state.rerankState === 'error' ? ' · 重排序暂不可用，只召回强匹配' : ''}${state.processing ? ' · 正在整理聊天' : ''}`;
-    statusError('memory-status', [state.extractionError, state.vectorState === 'error' ? state.vectorError : null, state.rerankState === 'error' ? state.rerankError : null]);
+    $('memory-status').textContent = `${state.enabled ? '已启用' : '已停用'} · ${state.total} 篇 · 已整理至 #${state.processedThrough} · 旧来源待复核 ${state.reviewRemaining} 条${state.processing ? ' · 正在整理' : ''}`;
+    statusError('memory-status', [state.extractionError, state.summary?.error]);
     $('memory-list').replaceChildren(...data.items.map(item => {
       const card = element('button', 'memory-card'); card.type = 'button';
-      card.append(element('span', 'badge neutral', item.kind === 'profile' ? '人物资料' : '经历与计划'), element('p', '', item.content), element('small', 'muted', `${item.pinned ? '已置顶 · ' : ''}重要度 ${item.importance} · ${time(item.updated, true)} · ${item.sources.length} 条来源`));
+      card.append(element('span', 'badge neutral', ({people:'人物与关系',groups:'群聊',events:'重要事件'})[item.kind]), element('p', '', item.content), element('small', 'muted', `${item.key} · ${item.session} · v${item.version} · ${time(item.updated, true)} · ${item.sources.length} 条来源`));
       card.addEventListener('click', () => openMemory(item.id)); return card;
     }));
     if (!data.items.length) $('memory-list').append(element('p', 'empty', '暂无匹配记忆'));
@@ -696,8 +701,8 @@ async function openMemory(id) {
   if (!settings) await loadSettings();
   editingMemory = id ? await get(`/api/memory/${encodeURIComponent(id)}`) : undefined;
   const form = $('memory-form'), item = editingMemory;
-  for (const [key, value] of Object.entries({ content: item?.content ?? '', kind: item?.kind ?? 'profile', importance: item?.importance ?? 3, people: item?.people?.join('\n') ?? '', validUntil: item?.validUntil ? new Date(Date.parse(item.validUntil) + 8 * 3600000).toISOString().slice(0, 16) : '' })) form.elements.namedItem(key).value = value;
-  form.elements.namedItem('pinned').checked = !!item?.pinned;
+  for (const [key, value] of Object.entries({ content: item?.content ?? '', kind: item?.kind ?? 'people', key: item?.key ?? '', sources: item?.sources.map(row => row.seq).join(' ') ?? '' })) form.elements.namedItem(key).value = value;
+  for (const name of ['kind', 'key']) form.elements.namedItem(name).disabled = !!item;
   $('memory-forget').hidden = !item;
   $('memory-form-message').textContent = '';
   $('memory-sources').replaceChildren(...(item?.sources ?? []).map(source => detailSection(`原文 ${source.seq} · ${time(source.time, true)} · ${source.name} · ${source.group ? `群 ${source.group}` : '私聊'}`, source.text)));
@@ -713,9 +718,19 @@ function renderMemoryHistory(history, append = false) {
   }
   box.querySelector('[data-history-more]')?.remove();
   for (const entry of history.items) {
-    const label = ({ baseline: '升级时保留', add: '新记忆', update: '补充信息', supersede: '状态变化', correct: '手动编辑' })[entry.change] ?? entry.change;
-    const section = detailSection(`v${entry.version} · ${label} · ${time(entry.updated, true)} · ${entry.current ? '当前版本' : entry.usable ? '历史版本' : '已纠正作废，不用于回复'}`, entry.content);
-    section.append(element('p', 'module', (entry.origins ?? []).join('\n') || '没有原文来源')); box.append(section);
+    const section = detailSection(`v${entry.version} · ${entry.reason} · ${time(entry.updated, true)}`, entry.content);
+    if (entry.version !== editingMemory.version) {
+      const lines = editingMemory.content.split('\n'), old = entry.content.split('\n');
+      const diff = [...old.filter(line => !lines.includes(line)).map(line => '- ' + line), ...lines.filter(line => !old.includes(line)).map(line => '+ ' + line)];
+      const restore = element('button', 'secondary', '载入此版正文'); restore.type = 'button';
+      restore.addEventListener('click', () => {
+        const field = $('memory-form').elements.namedItem('content');
+        field.value = entry.content; field.focus();
+        $('memory-form-message').textContent = '已载入历史正文，保存后生成新版本。';
+      });
+      section.append(element('pre', 'module', diff.join('\n') || '正文行顺序有变化'), restore);
+    }
+    box.append(section);
   }
   if (history.nextBeforeVersion) {
     const button = element('button', 'secondary', '查看更早版本'); button.type = 'button'; button.dataset.historyMore = 'true';
@@ -737,15 +752,15 @@ $('memory-latest').addEventListener('click', () => { memoryBefore = undefined; r
 $('memory-older').addEventListener('click', () => { memoryBefore = memoryNext; refreshMemory(); });
 $('memory-add').addEventListener('click', () => { openMemory().catch(() => notice('暂时无法打开记忆编辑。')); });
 $('close-memory').addEventListener('click', () => $('memory-detail').close());
-for (const action of ['process', 'test', 'reindex']) $('memory-' + action).addEventListener('click', async event => {
+for (const action of ['process', 'reindex']) $('memory-' + action).addEventListener('click', async event => {
   event.target.disabled = true;
-  try { if (!settings) await loadSettings(); const result = await settingsRequest('/api/memory/action', { action }); await refreshMemory(); $('memory-status').textContent += result.dimensions ? ` · 连接测试成功（${result.dimensions} 维）` : ' · 后台任务已提交'; }
+  try { if (!settings) await loadSettings(); const result = await settingsRequest('/api/memory/action', { action }); await refreshMemory(); $('memory-status').textContent += result.accepted ? ' · 后台任务已提交' : ' · 已同步'; }
   catch (error) { $('memory-status').textContent = error.message; }
   finally { event.target.disabled = false; }
 });
 $('memory-form').addEventListener('submit', async event => {
   event.preventDefault(); const form = event.target, fields = new FormData(form);
-  const value = { content: fields.get('content'), kind: fields.get('kind'), people: String(fields.get('people')).split('\n').map(p => p.trim()).filter(Boolean), importance: Number(fields.get('importance')), sources: editingMemory?.sources?.map(p => p.seq) ?? [], pinned: form.elements.namedItem('pinned').checked, validUntil: fields.get('validUntil') ? new Date(String(fields.get('validUntil'))).toISOString() : null };
+  const value = { content: fields.get('content'), kind: editingMemory?.kind ?? fields.get('kind'), key: editingMemory?.key ?? fields.get('key'), sources: String(fields.get('sources')).trim().split(/[\s,，]+/).map(Number) };
   if (editingMemory) { value.id = editingMemory.id; value.version = editingMemory.version; }
   const button = form.querySelector('[type=submit]'); button.disabled = true;
   try { await settingsRequest('/api/memory/mutate', { action: editingMemory ? 'update' : 'remember', value }); $('memory-detail').close(); await refreshMemory(); }
@@ -754,7 +769,7 @@ $('memory-form').addEventListener('submit', async event => {
 });
 $('memory-forget').addEventListener('click', async () => {
   if (!editingMemory) return;
-  if (!confirm('彻底删除这条记忆及全部版本、向量和召回记录？无法恢复。原始聊天记录仍保留。')) return;
+  if (!confirm('遗忘整页及全部版本？原文保留但不再用于整理或查证。共用这些来源的页面也会清除。此操作无法撤销。')) return;
   try { await eraseStoredData({ kind: 'memory', id: editingMemory.id, version: editingMemory.version }); $('memory-detail').close(); await refreshMemory(); }
   catch (error) { $('memory-form-message').textContent = error.message; }
 });
@@ -869,90 +884,70 @@ $('tool-activity-more').addEventListener('click', () => refreshToolActivity(true
 
 let personaPromptData, personaPromptDirty = false, personaPromptBusy = false;
 const personaPromptForm = $('persona-prompt-form');
-function personaOwner() { return registeredPages.find(page => page.view === 'persona')?.plugin; }
+const personaNote = $('persona-prompt-message');
 function syncPersonaPrompt() {
-  personaPromptDirty = !!personaPromptData && ['anchor', 'replyStyle'].some(name => personaPromptForm.elements.namedItem(name).value !== personaPromptData.config[name]);
-  $('persona-prompt-save').disabled = personaPromptBusy || !personaPromptData || !personaPromptDirty;
-  $('persona-prompt-reset').hidden = !personaPromptDirty; $('persona-prompt-reset').disabled = personaPromptBusy;
+  personaPromptDirty = !!personaPromptData && ['anchor', 'replyStyle'].some(name => personaPromptForm.elements.namedItem(name).value !== personaPromptData[name]);
+  $('persona-prompt-save').disabled = personaPromptBusy || !personaPromptDirty;
+  $('persona-prompt-reset').disabled = personaPromptBusy;
+  $('persona-suggest').disabled = personaPromptBusy || !personaPromptData?.suggestion;
+  $('persona-restore').disabled = personaPromptBusy || personaPromptDirty || !personaPromptData?.canRestore;
+  $('persona-prompt-fields').disabled = personaPromptBusy || !personaPromptData;
 }
-function fillPersonaPrompt(detail) {
-  personaPromptData = detail;
-  for (const name of ['anchor', 'replyStyle']) {
-    const input = personaPromptForm.elements.namedItem(name), schema = detail.schema.properties[name];
-    input.value = detail.config[name]; input.minLength = schema.minLength ?? 1; input.maxLength = schema.maxLength ?? 8000;
-  }
-  $('persona-prompt-fields').disabled = false; syncPersonaPrompt();
-}
-async function loadPersonaPrompt() {
-  if (personaPromptDirty || personaPromptBusy) return;
+async function loadPersonaPrompt(action = 'read') {
+  if (personaPromptBusy || (action === 'read' && personaPromptDirty)) return;
+  const input = action === 'save' ? Object.fromEntries(new FormData(personaPromptForm)) : action === 'restore' ? { restore: true } : undefined;
   personaPromptBusy = true; syncPersonaPrompt();
   try {
-    const owner = personaOwner(); if (!owner) throw new Error('人设插件未注册');
-    const detail = await settingsRequest(`/api/plugins/${encodeURIComponent(owner)}`);
-    if (personaPromptDirty) return;
-    if (['anchor', 'replyStyle'].some(name => detail.schema?.properties?.[name]?.type !== 'string' || typeof detail.config?.[name] !== 'string')) throw new Error('插件暂未提供主人格配置');
-    fillPersonaPrompt(detail); $('persona-prompt-message').textContent = '';
-  } catch (error) {
-    const retry = element('button', 'link', '重试'); retry.type = 'button'; retry.addEventListener('click', loadPersonaPrompt);
-    $('persona-prompt-message').replaceChildren(document.createTextNode(`${error.message} `), retry);
-  } finally { personaPromptBusy = false; syncPersonaPrompt(); }
+    if (input && !settings) await loadSettings();
+    const data = await settingsRequest('/api/persona', input && { ...input, revision: personaPromptData.revision });
+    personaPromptData = data;
+    for (const name of ['anchor', 'replyStyle']) formValue(personaPromptForm, name, data[name]);
+    $('persona-preview').textContent = data.preview;
+    personaNote.textContent = (input ? '已保存，下一轮对话生效。' : '已读取当前文件 · ') + data.revision.slice(0, 10);
+  } catch (error) { personaNote.textContent = error.message; }
+  finally { personaPromptBusy = false; syncPersonaPrompt(); }
 }
-personaPromptForm.addEventListener('input', () => { syncPersonaPrompt(); $('persona-prompt-message').textContent = personaPromptDirty ? '有未保存的修改' : ''; });
-personaPromptForm.addEventListener('invalid', event => { const details = event.target.closest('details'); if (details) details.open = true; }, true);
-$('persona-prompt-reset').addEventListener('click', () => { if (personaPromptData) fillPersonaPrompt(personaPromptData); $('persona-prompt-message').textContent = ''; loadPersonaPrompt(); });
-personaPromptForm.addEventListener('submit', async event => {
-  event.preventDefault(); if (!personaPromptData || personaPromptBusy || !personaPromptDirty) return;
-  personaPromptBusy = true; syncPersonaPrompt(); $('persona-prompt-fields').disabled = true;
-  try {
-    if (!settings) fillSettings(await settingsRequest('/api/settings'));
-    const owner = personaOwner(); if (!owner || owner !== personaPromptData.id) throw new Error('人设插件已变更，请重新打开页面');
-    const current = await settingsRequest(`/api/plugins/${encodeURIComponent(owner)}`);
-    if (['anchor', 'replyStyle'].some(name => current.config[name] !== personaPromptData.config[name])) throw new Error('主人格已被其他页面修改；草稿已保留，请重新读取后再保存');
-    const config = { ...current.config, anchor: personaPromptForm.elements.namedItem('anchor').value, replyStyle: personaPromptForm.elements.namedItem('replyStyle').value };
-    const result = await settingsRequest(`/api/plugins/${encodeURIComponent(owner)}`, { revision: current.revision, config });
-    fillSettings(result); fillPersonaPrompt(result.plugin);
-    $('persona-prompt-message').textContent = result.pendingRestart ? '已保存，待应用' : '没有变更';
-  } catch (error) { $('persona-prompt-message').textContent = error.message; }
-  finally { personaPromptBusy = false; $('persona-prompt-fields').disabled = false; syncPersonaPrompt(); }
+personaPromptForm.addEventListener('input', () => { syncPersonaPrompt(); personaNote.textContent = personaPromptDirty ? '有未保存的修改' : ''; });
+personaPromptForm.addEventListener('submit', event => { event.preventDefault(); if (personaPromptDirty) loadPersonaPrompt('save'); });
+$('persona-prompt-reset').addEventListener('click', () => {
+  if (!personaPromptDirty || confirm('放弃未保存的修改并重新读取文件？')) loadPersonaPrompt('reload');
+});
+$('persona-suggest').addEventListener('click', () => {
+  if (personaPromptDirty && !confirm('用建议稿替换当前未保存的修改？')) return;
+  for (const name of ['anchor', 'replyStyle']) formValue(personaPromptForm, name, personaPromptData.suggestion[name]);
+  syncPersonaPrompt();
+  personaNote.textContent = personaPromptDirty ? '已载入建议稿，保存后生效。' : '当前内容与建议稿一致。';
+});
+$('persona-restore').addEventListener('click', () => {
+  if (confirm('恢复到上次保存前的两份文档？')) loadPersonaPrompt('restore');
 });
 
-let personaLoading = false;
-async function refreshPersona() {
-  if (personaLoading) return; personaLoading = true;
+const exportForm = $('export-form');
+$('conversation-export').addEventListener('click', () => {
+  if (!currentConversation) return;
+  exportForm.dataset.id = currentConversation.id;
+  $('export-title').textContent = '导出文字 · ' + conversationLabel(currentConversation);
+  const day = ago => new Date(Date.now() + 28800000 - ago * 86400000).toISOString().slice(0, 10);
+  formValue(exportForm, 'from', day(6)); formValue(exportForm, 'to', day(0));
+  $('export-message').textContent = ''; $('export-dialog').showModal();
+});
+$('export-close').addEventListener('click', () => $('export-dialog').close());
+exportForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const dates = new FormData(exportForm), id = exportForm.dataset.id;
+  const midnight = name => Date.parse(dates.get(name) + 'T00:00:00+08:00');
+  const from = midnight('from'), until = midnight('to') + 86400000;
+  if (!(from < until)) { $('export-message').textContent = '请检查日期范围。'; return; }
   try {
-    const query = $('persona-search').value.trim();
-    const data = await get('/api/persona' + (query ? `?q=${encodeURIComponent(query)}` : '')), state = data.status;
-    $('persona-status').textContent = state.enabled
-      ? `示例 ${state.pairs} 对，已建向量 ${state.embedded} 对${state.blocked ? `，屏蔽 ${state.blocked} 对` : ''} · 每次回复参考 ${state.exemplarCount} 对${state.processing ? ' · 正在整理' : state.lastRun ? ` · 上次整理 ${time(state.lastRun)}` : ''}`
-      : '从群聊学习表达已关闭，回复不带示例和统计。';
-    statusError('persona-status', [state.error]);
-    $('persona-groups').replaceChildren(...data.groups.map(group => {
-      const box = element('div', 'expression-group'); box.append(element('strong', '', group.name),
-        element('span', '', `最近 ${group.messages} 条群友消息：中位数 ${group.median} 字，四分之三不超过 ${group.p75} 字；句号结尾 ${group.periodRate}%，带逗号 ${group.commaRate}%`));
-      return box;
-    }));
-    $('persona-pairs').replaceChildren(...data.pairs.map(pair => {
-      const row = element('div', `expression-pair${pair.blocked ? ' blocked' : ''}`), text = element('div');
-      text.append(element('p', '', `「${pair.context}」→「${pair.reply}」`), element('p', 'muted', `${pair.sessionName} · ${time(pair.time, true)}`));
-      const button = element('button', 'link', pair.blocked ? '恢复' : '屏蔽'); button.type = 'button';
-      button.addEventListener('click', async () => {
-        button.disabled = true;
-        try { if (!settings) await loadSettings(); await settingsRequest('/api/persona/mutate', { action: pair.blocked ? 'unblock' : 'block', seq: pair.seq }); await refreshPersona(); }
-        catch (error) { $('persona-message').textContent = error.message; button.disabled = false; }
-      });
-      row.append(text, button); return row;
-    }));
-  } catch { $('persona-status').textContent = '暂时无法读取表达示例。'; }
-  finally { personaLoading = false; }
-}
-$('persona-config').addEventListener('click', () => { const owner = personaOwner(); if (owner) openPlugin(owner); });
-$('persona-refresh').addEventListener('click', () => { refreshPersona(); loadPersonaPrompt(); });
-$('persona-search').addEventListener('keydown', event => { if (event.key === 'Enter') refreshPersona(); });
-$('persona-learn').addEventListener('click', async event => {
-  event.target.disabled = true;
-  try { if (!settings) await loadSettings(); await settingsRequest('/api/persona/learn', {}); $('persona-message').textContent = '已开始整理'; setTimeout(refreshPersona, 1500); }
-  catch (error) { $('persona-message').textContent = error.message; }
-  finally { event.target.disabled = false; }
+    if (!settings) await loadSettings();
+    const result = await settingsRequest('/api/conversations/' + id + '/export', { from, until });
+    if (!result.count) { $('export-message').textContent = '这个时间段没有可导出的文字。'; return; }
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([result.text], { type: 'application/x-ndjson' }));
+    link.download = 'xiaolang-' + dates.get('from') + '-' + dates.get('to') + '.jsonl';
+    link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    $('export-message').textContent = '已导出 ' + result.count + ' 条文字。';
+  } catch (error) { $('export-message').textContent = error.message; }
 });
 
 let conversationItems = [], currentConversation, conversationNext, conversationRows = [], messageNext;
@@ -979,7 +974,7 @@ function appendMessageText(root, text, item) {
 function setConversationHeading(item) {
   $('conversation-title').textContent = conversationLabel(item);
   $('conversation-subtitle').textContent = `${item.scope === 'group' ? '群聊' : '私聊'} · ${item.messages} 条消息`; $('conversation-title').title = item.recipient;
-  $('conversation-delete').disabled = false; $('conversation-name').disabled = false; $('message-latest').disabled = false;
+  $('conversation-export').disabled = $('conversation-delete').disabled = false; $('conversation-name').disabled = false; $('message-latest').disabled = false;
   $('conversation-summary').disabled = false;
 }
 let summaryRequest = 0, summaryConversation;
@@ -1057,11 +1052,11 @@ async function selectConversation(item) {
 let messageSelection, messageRequest = 0, timelineSnapshot, chatAnchored = false, chatScrollTop = 0;
 const imageErrors = { image_url_expired: '原图链接已过期', image_download_timeout: '下载超时', image_download_network: '网络异常', image_download_failed: '原图下载失败', image_host_not_allowed: '图片来源未支持', image_format_unsupported: '图片格式未支持', image_too_large: '图片过大' };
 function imageDescription(image) {
-  if (image?.state === 'ready') return image.description;
-  if (image?.state === 'pending') return '描述生成中';
+  if (image?.state === 'ready') return image.description ? '已缓存原图。旧描述：' + image.description : '已缓存原图';
+  if (image?.state === 'pending') return '正在缓存原图';
   if (image?.state === 'disabled') return '图片理解已关闭';
   if (image?.state === 'failed') return `${imageErrors[image.errorCode] ?? image.errorCode ?? '生成失败'}${image.retryAt ? ` · 下次重试 ${time(image.retryAt, true)}` : ''}`;
-  return '暂无已保存的图片描述';
+  return image?.description ? '旧描述：' + image.description : '本地没有原图，可尝试从 QQ 读取';
 }
 function externalLink(label, url) {
   const node = element('a', 'message-image-link', label);
@@ -1080,7 +1075,7 @@ function renderMessageSegments(segments, root, item, counter = { image: 0 }, dep
       counter.image++;
       const image = item.images?.find(image => image.imageId === `img_${item.seq}_${counter.image}`);
       const block = element('span', 'message-attachment'); block.append(externalLink(part.filename || '图片 · 原图 ↗', part.url));
-      const caption = element('details', 'image-description'), title = element('summary', '', '图片描述');
+      const caption = element('details', 'image-description'), title = element('summary', '', '原图状态');
       caption.append(title, element('p', '', imageDescription(image))); block.append(caption); root.append(block);
     } else if (part.type === 'reply') {
       const quote = element('div', 'message-quote'), heading = element('div', 'quote-heading');
@@ -1127,7 +1122,7 @@ function decisionLabel(decision) {
   if (!decision) return '未触发回复';
   if (decision.code === 'proactive_skipped') return '已跳过';
   if (decision.code === 'proactive_judge_failed') return '判断异常';
-  if (decision.code === 'proactive_observing') return '等待判断';
+  if (decision.code === 'proactive_observing') return '等待合并群消息';
   if (decision.code === 'proactive_requeued') return '召唤后重新判断';
   if (decision.code === 'proactive_judge_started') return '判断中';
   return { selected: '被选中回复', unselected: '本批未选中', silent: '无需插话', speak: '本批决定接话' }[decision.state] ?? '已判断';
@@ -1151,7 +1146,7 @@ async function openMessageProcessing(conversation, seq) {
     if (decision) fact('最近插话判断', [decisionLabel(decision), decision.reason, ...(decision.fields ?? []).map(field => `${field.label}：${field.value}`), decision.batchId ? `批次 ${decision.batchId.slice(0, 8)}` : ''].filter(Boolean).join(' · '));
     else if (!detail.turn) fact('处理原因', records.findLast(item => item.entry.code === 'message_ignored')?.entry.reason === 'chat_disabled' ? '聊天链路已停用' : '未保存插话判断记录');
     root.append(facts);
-    if (detail.images?.length) for (const image of detail.images) root.append(detailSection(`图片描述 · ${image.imageId}`, imageDescription(image)));
+    if (detail.images?.length) for (const image of detail.images) root.append(detailSection(`原图状态 · ${image.imageId}`, imageDescription(image)));
     const process = element('details', 'message-process-records'); process.append(element('summary', '', `处理记录 · ${records.length}`));
     if (records.length) {
       const list = element('ol', 'message-process-list');
@@ -1196,7 +1191,7 @@ function renderTimeline() {
     else renderMessageSegments(item.segments, bubble, item);
     const remove = element('button', 'link message-remove', '删除'); remove.type = 'button';
     remove.addEventListener('click', async () => {
-      if (!confirm(item.direction === 'in' ? '彻底删除这条消息及对应回复？关联的记忆、摘要和表达学习也会清理，无法恢复。' : '彻底删除这条回复及关联记录？无法恢复。')) return;
+      if (!confirm(item.direction === 'in' ? '彻底删除这条消息及对应回复？关联的记忆、摘要和旧表达示例也会清理，无法恢复。' : '彻底删除这条回复及关联记录？无法恢复。')) return;
       remove.disabled = true;
       try { await eraseStoredData({ kind: 'message', id: currentConversation.id, seq: item.seq }); await resetChatsAfterDelete(); }
       catch (error) { $('conversation-message').textContent = error.message; remove.disabled = false; }
@@ -1249,7 +1244,7 @@ function filterConversations() {
   $('conversation-summary-dialog').close(); $('conversation-summary').disabled = true;
   timelineSnapshot = undefined; chatAnchored = false; $('message-new').hidden = true;
   conversationFilterVersion++; timelineVersion++; conversationItems = []; currentConversation = undefined; conversationNext = undefined; conversationRows = []; messageNext = undefined;
-  $('conversation-title').textContent = '选择一个会话'; $('conversation-subtitle').textContent = ''; $('conversation-delete').disabled = true; $('conversation-name').disabled = true; $('message-latest').disabled = true;
+  $('conversation-title').textContent = '选择一个会话'; $('conversation-subtitle').textContent = ''; $('conversation-export').disabled = $('conversation-delete').disabled = true; $('conversation-name').disabled = true; $('message-latest').disabled = true;
   $('message-older').disabled = true; $('message-timeline').replaceChildren(element('p', 'empty', '选择群聊或私聊，查看完整聊天记录。'));
   renderConversations(); refreshChats();
 }
@@ -1293,14 +1288,14 @@ async function resetChatsAfterDelete() {
   $('conversation-summary-dialog').close(); $('conversation-summary').disabled = true;
   conversationFilterVersion++; timelineVersion++; conversationItems = []; conversationRows = []; conversationNext = undefined; messageNext = undefined; currentConversation = undefined;
   $('conversation-title').textContent = '选择一个会话'; $('conversation-subtitle').textContent = '';
-  $('conversation-name').disabled = true; $('conversation-delete').disabled = true;
+  $('conversation-name').disabled = true; $('conversation-export').disabled = $('conversation-delete').disabled = true;
   $('message-timeline').replaceChildren(); renderConversations();
   // An already-running poll must finish before reloading the erased timeline.
   while (chatLoading || timelineLoading) await new Promise(resolve => setTimeout(resolve, 30));
   await refreshChats();
 }
 $('conversation-delete').addEventListener('click', async event => {
-  if (!currentConversation || !confirm('彻底删除这个会话的全部聊天记录和回复？关联的记忆、摘要、表达学习及来源提醒也会清理，无法恢复。')) return;
+  if (!currentConversation || !confirm('彻底删除这个会话的全部聊天记录和回复？关联的记忆、摘要、旧表达示例及来源提醒也会清理，无法恢复。')) return;
   event.target.disabled = true;
   try { await eraseStoredData({ kind: 'conversation', id: currentConversation.id }); await resetChatsAfterDelete(); }
   catch (error) { $('conversation-message').textContent = error.message; event.target.disabled = false; }

@@ -63,8 +63,8 @@ export function createHandler(runtime, configuration, options = {}) {
       const recallRoute = /^\/api\/memory-recalls\/([a-f0-9-]{36})$/.exec(url.pathname);
       const segmentRoute = /^\/api\/memory-segments\/([a-f0-9-]{36})$/.exec(url.pathname);
       const pluginRoute = /^\/api\/plugins\/([a-zA-Z0-9_-]{1,64})$/.exec(url.pathname);
-      const personaRoute = /^\/api\/persona(?:\/(learn|mutate|supplement|[a-f0-9-]{36}))?$/.exec(url.pathname);
-      const conversationRoute = /^\/api\/conversations(?:\/([a-f0-9]{64})(?:\/(name))?)?$/.exec(url.pathname);
+      const personaRoute = url.pathname === '/api/persona';
+      const conversationRoute = /^\/api\/conversations(?:\/([a-f0-9]{64})(?:\/(name|export))?)?$/.exec(url.pathname);
       const summaryRoute = /^\/api\/conversations\/([a-f0-9]{64})\/summary$/.exec(url.pathname);
       const messageRoute = /^\/api\/conversations\/([a-f0-9]{64})\/messages\/([1-9][0-9]*)$/.exec(url.pathname);
       const deleteData = url.pathname === '/api/data/delete';
@@ -77,18 +77,17 @@ export function createHandler(runtime, configuration, options = {}) {
           request.resume?.(); return send(403, { error: 'write_authorization_required' });
         }
         if (request.headers['content-type'] !== 'application/json') { request.resume?.(); return send(415, { error: 'json_required' }); }
-        const input = await readJson(request, pluginRoute || personaRoute?.[1] === 'mutate' ? 131072 : 16384);
+        const input = await readJson(request, pluginRoute || personaRoute || memoryRoute?.[1] === 'mutate' ? 131072 : 16384);
         if (deleteData) return send(200, await required('history', 'store').deleteData(input));
         if (conversationRoute) {
+          if (conversationRoute[2] === 'export') return send(200, required('history', 'store').exportText(conversationRoute[1], input?.from, input?.until));
           if (!conversationRoute[1] || conversationRoute[2] !== 'name') return send(405, { error: 'method_not_allowed' });
           if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['alias', 'version'].includes(key))) throw new Error('invalid_conversation_request');
           return send(200, required('history', 'store').renameConversation(conversationRoute[1], input.alias, input.version));
         }
         if (personaRoute) {
           if (!options.persona) return send(503, { error: 'persona_unavailable' });
-          if (personaRoute[1] === 'mutate') return send(200, options.persona.mutate(input));
-          if (personaRoute[1] === 'learn') { void options.persona.learn().catch(() => {}); return send(202, { started: true }); }
-          return send(405, { error: 'method_not_allowed' });
+          return send(200, options.persona.save(input));
         }
         if (cancelReminder) {
           if (!options.reminders) return send(503, { error: 'reminders_unavailable' });
@@ -121,16 +120,17 @@ export function createHandler(runtime, configuration, options = {}) {
               persistent: logs.persistent && turnLogs.persistent, degraded: logs.degraded || turnLogs.degraded };
           } catch { /* Message-level records remain available independently. */ }
         }
-        try { images = options.memory?.imageDetails?.(detail.message) ?? null; } catch { /* Optional memory service. */ }
+        try { images = options.conversation?.images.details(detail.message) ?? options.memory?.imageDetails?.(detail.message) ?? null; } catch { /* Optional memory service. */ }
         try { platform = await options.adapter?.conversationStatus?.({ platform: detail.message.platform, account: detail.message.account,
           scope: detail.message.group ? 'group' : 'private', recipient: detail.message.group ?? detail.message.sender }) ?? null; } catch { /* Optional platform state. */ }
         return send(200, { ...detail, logs, images, platform });
       }
       if (summaryRoute) {
         const { conversation } = await required('history', 'store').timeline(summaryRoute[1]);
-        if (!options.memory?.summary) return send(200, { available: false });
+        const summaries = options.conversation ?? options.memory;
+        if (!summaries?.summary) return send(200, { available: false });
         const session = JSON.stringify([conversation.platform, conversation.account, conversation.scope, conversation.recipient]);
-        return send(200, { available: true, ...options.memory.summary(session) });
+        return send(200, { available: true, ...summaries.summary(session) });
       }
       if (conversationRoute) {
         if (conversationRoute[2]) return send(405, { error: 'method_not_allowed' });
@@ -151,16 +151,16 @@ export function createHandler(runtime, configuration, options = {}) {
       }
       if (personaRoute) {
         if (!options.persona) return send(503, { error: 'persona_unavailable' });
-        if (['learn', 'mutate'].includes(personaRoute[1])) return send(405, { error: 'method_not_allowed' });
-        return send(200, personaRoute[1] ? options.persona.detail(personaRoute[1]) : options.persona.list((url.searchParams.get('q') ?? '').slice(0, 100)));
+        return send(200, options.persona.documents());
       }
       if (url.pathname === '/api/reminders') return options.reminders ? send(200, options.reminders.list()) : send(503, { error: 'reminders_unavailable' });
       const reminderDetail = /^\/api\/reminders\/([a-f0-9-]{36})$/i.exec(url.pathname);
       if (reminderDetail) return options.reminders?.detail ? send(200, options.reminders.detail(reminderDetail[1])) : send(503, { error: 'reminders_unavailable' });
       if (recallRoute) return options.memory ? send(200, options.memory.recalled(recallRoute[1])) : send(503, { error: 'memory_unavailable' });
       if (segmentRoute) {
-        if (!options.memory?.segment) return send(503, { error: 'memory_unavailable' });
-        const segment = options.memory.segment(segmentRoute[1]);
+        const summaries = options.conversation ?? options.memory;
+        if (!summaries?.segment) return send(503, { error: 'memory_unavailable' });
+        const segment = summaries.segment(segmentRoute[1]);
         if (!segment) return send(404, { error: 'segment_not_found' });
         let usage = null;
         try { usage = options.usage?.view({ range: 'all', compaction: segment.id }).summary ?? null; } catch { /* Optional usage service. */ }
@@ -230,10 +230,11 @@ export function createHandler(runtime, configuration, options = {}) {
       if (['invalid_persona_request', 'invalid_persona_result'].includes(failure)) return send(400, { error: failure });
       if (failure === 'persona_not_found') return send(404, { error: failure });
       if (failure === 'reminder_not_found') return send(404, { error: failure });
-      if (['persona_conflict', 'persona_disabled', 'persona_busy', 'persona_rate_limited', 'persona_not_enough_messages', 'persona_catalog_full'].includes(failure)) return send(409, { error: failure });
+      if (failure === 'persona_conflict') return send(409, { error: failure });
       if (failure === 'invalid_delete_request') return send(400, { error: failure });
       if (failure === 'data_busy') return send(409, { error: failure });
       if (failure === 'message_not_found') return send(404, { error: failure });
+      if (failure === 'export_too_large') return send(413, { error: failure });
       if (failure === 'invalid_conversation_request') return send(400, { error: failure });
       if (failure === 'conversation_not_found') return send(404, { error: failure });
       if (failure === 'conversation_conflict') return send(409, { error: failure });
@@ -264,8 +265,22 @@ export async function apply(ctx, config = {}) {
   if (config.auth && !config.tls) throw new Error('panel_auth_requires_https');
   const auth = await readAuth(config.auth);
   let tls = config.tls ? await readTls(config.tls) : undefined;
-  const handler = createHandler(ctx.xiaolangRuntime, ctx.get('configuration'), { allowedHosts: config.allowedHosts, auth, trustProxy: config.trustProxy === true, panels: ctx.xiaolangHost?.panels, logs: ctx.get('processLogs'), history: ctx.get('historyReader'), adapter: ctx.get('adapter'), model: ctx.get('model'), usage: ctx.get('usage'), intake: ctx.get('intake'),
-    persona: ctx.get('persona'), memory: ctx.get('memory'), tools: ctx.get('tools'), reminders: ctx.get('reminders') });
+  // Cordis may activate optional services after the panel listener starts.
+  const listener = options => createHandler(ctx.xiaolangRuntime, ctx.get('configuration'), {
+    ...options, auth, panels: ctx.xiaolangHost?.panels,
+    get logs() { return ctx.get('processLogs'); },
+    get history() { return ctx.get('historyReader'); },
+    get adapter() { return ctx.get('adapter'); },
+    get model() { return ctx.get('model'); },
+    get usage() { return ctx.get('usage'); },
+    get intake() { return ctx.get('intake'); },
+    get persona() { return ctx.get('persona'); },
+    get conversation() { return ctx.get('conversation'); },
+    get memory() { return ctx.get('memory'); },
+    get tools() { return ctx.get('tools'); },
+    get reminders() { return ctx.get('reminders'); },
+  });
+  const handler = listener({ allowedHosts: config.allowedHosts, trustProxy: config.trustProxy === true });
   const server = tls ? createHttpsServer({ maxHeaderSize: 8192, ...tls.options }, handler) : createServer({ maxHeaderSize: 8192 }, handler);
   const listeners = [{ server, handler, port, host }];
   if (config.lanHttp !== undefined) {
@@ -273,8 +288,7 @@ export async function apply(ctx, config = {}) {
     if (!auth || !tls || !lan || !['127.0.0.1', '0.0.0.0'].includes(lan.host ?? '0.0.0.0')
       || !Number.isInteger(lan.port) || lan.port < 1 || lan.port > 65535 || lan.port === port
       || !Array.isArray(lan.allowedHosts) || !lan.allowedHosts.length) throw new Error('invalid_panel_lan_config');
-    const lanHandler = createHandler(ctx.xiaolangRuntime, ctx.get('configuration'), { allowedHosts: lan.allowedHosts, auth, privateHttp: true, panels: ctx.xiaolangHost?.panels, logs: ctx.get('processLogs'), history: ctx.get('historyReader'), adapter: ctx.get('adapter'), model: ctx.get('model'), usage: ctx.get('usage'), intake: ctx.get('intake'),
-      persona: ctx.get('persona'), memory: ctx.get('memory'), tools: ctx.get('tools'), reminders: ctx.get('reminders') });
+    const lanHandler = listener({ allowedHosts: lan.allowedHosts, privateHttp: true });
     listeners.push({ server: createServer({ maxHeaderSize: 8192 }, lanHandler), handler: lanHandler, port: lan.port, host: lan.host ?? '0.0.0.0' });
   }
   for (const entry of listeners) {

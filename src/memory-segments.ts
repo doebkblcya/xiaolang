@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 
 /**
- * Segmented, hierarchical chat summaries (Docs/重构方案.md §4).
+ * Segmented, hierarchical chat summaries.
  *
  * Level 0 compresses one contiguous run of raw messages and is never rewritten. When a level holds `fanout` active
  * segments, the oldest contiguous half is merged into one segment of the next level; merged children stay stored with

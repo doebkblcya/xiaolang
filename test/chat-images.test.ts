@@ -3,7 +3,7 @@ import { cleanup as personaCleanup } from '../src/persona-cleanup.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ChatImages, pictures } from '../src/chat-images.js';
-import { MemoryRepository } from '../src/memory-store.js';
+import { MemoryRepository } from './legacy-memory.js';
 import { memoryDefaults } from '../src/memory-config.js';
 import { createApp } from '../src/app.js';
 import { normalize } from '../src/messages.js';
@@ -27,94 +27,135 @@ function fetchPictures(count: { value: number }): typeof fetch {
   return async url => { count.value++; return new Response(String(url).includes('second') ? 'second-pixels' : 'first-pixels', { headers: { 'Content-Type': 'image/png' } }); };
 }
 
-test('each picture has its own stable reference; descriptions are reused but reinspection fetches originals every time', async () => {
-  const repository = new MemoryRepository(':memory:', settings), calls = { value: 0 };
-  const model = new FakeModel(async messages => ({ role: 'assistant', content: messages.at(-1)!.content === '请描述这张图片。' ? '两列商品价格表。' : '第二列价格是128元。' }));
-  const images = new ChatImages(settings, repository, model, () => {}, fetchPictures(calls));
-  try {
-    const message = pictureMessage();
-    assert.deepEqual(pictures(message).map(image => image.imageId), ['img_7_1', 'img_7_2']);
-    await Promise.all([images.describe(message), images.describe(message)]);
-    assert.equal(calls.value, 2); assert.equal(model.requests.length, 2);
-    assert.ok(images.text(message).includes('img_7_2'));
-    assert.ok(!JSON.stringify(images.references(message)).includes('base64'));
-    await images.describe(message); assert.equal(calls.value, 2);
-    const first = await images.inspect(message, 1, '第二列多少钱？', signal());
-    const second = await images.inspect(message, 1, '再确认一下价格', signal());
-    assert.ok(first instanceof VisualToolResult && second instanceof VisualToolResult);
-    assert.equal(first.result.available, true); assert.equal(second.result.imageId, 'img_7_2'); assert.equal(calls.value, 4);
-    assert.equal(model.requests.length, 2, 'reinspection must not make a separate caption/vision request');
-    const supplied = second.images[0]!.url;
-    assert.equal(Buffer.from(supplied.split(',')[1]!, 'base64').toString(), 'second-pixels');
-    assert.ok(!JSON.stringify(second).includes('base64'));
-    await assert.rejects(images.inspect(message, 2, '看图', signal()), /image_not_found/);
-  } finally { await images.stop(); repository.close(); }
-});
+import { readdir } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { MediaCache } from '../src/media-cache.js';
 
-test('an unavailable QQ image is reported as unavailable, even when an old text description exists', async () => {
-  const repository = new MemoryRepository(':memory:', settings), message = pictureMessage();
-  repository.image(pictures(message)[0]!.key, '旧描述：一张表格。');
-  const model = new FakeModel();
-  const images = new ChatImages(settings, repository, model, () => {}, async () => new Response('', { status: 403 }));
-  try {
-    const result = await images.inspect(message, 0, '第二行的数字', signal());
-    assert.ok(!(result instanceof VisualToolResult));
-    assert.equal(result.available, false); assert.equal(result.description, '旧描述：一张表格。');
-    assert.ok(result.notice?.includes('没有重新看到原图'));
-    assert.equal(model.requests.length, 0);
-  } finally { await images.stop(); repository.close(); }
-});
-
-test('confirmed expired URLs stop automatic downloads across restarts; renewed access links can describe the same image', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'xiaolang-image-expiry-'));
+test('foreground and background share downloads, then reopen originals without the network', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'xl-media-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const path = join(directory, 'chat.sqlite'), message = pictureMessage();
-  const oldUrl = 'https://multimedia.nt.qq.com.cn/download?fileid=one&rkey=old';
-  message.segments = [{ type: 'image', url: oldUrl }];
-  let downloads = 0, failures = 0;
-  const model = new FakeModel();
-  const fetcher: typeof fetch = async input => {
-    downloads++;
-    return String(input) === oldUrl
-      ? new Response('{"retcode":-5503007,"retmsg":"download url has expired"}', { status: 400 })
-      : new Response('pixels', { headers: { 'Content-Type': 'image/png' } });
-  };
-  let repository = new MemoryRepository(path, settings);
-  let images = new ChatImages(settings, repository, model, event => { if (event === 'failed') failures++; }, fetcher);
-  await images.describe(message); await images.describe(message);
-  assert.equal(downloads, 1); assert.equal(failures, 1); assert.equal(model.requests.length, 0);
-  assert.ok(images.text(message).includes('已过期'));
-  await images.stop(); repository.close();
-  repository = new MemoryRepository(path, settings);
-  images = new ChatImages(settings, repository, model, () => {}, fetcher);
-  try {
-    await images.describe(message);
-    const result = await images.inspect(message, 0, '看图', signal());
-    assert.ok(!(result instanceof VisualToolResult)); assert.equal(result.errorCode, 'image_url_expired');
-    assert.equal(downloads, 1, 'known expired URL must not be downloaded again, even by the tool');
-    const renewed = structuredClone(message); renewed.segments = [{ type: 'image', url: oldUrl.replace('rkey=old', 'rkey=new') }];
-    await images.describe(renewed);
-    assert.equal(downloads, 2); assert.equal(model.requests.length, 1);
-    assert.equal(repository.image(imageKey(oldUrl)), '收到。');
-  } finally { await images.stop(); repository.close(); }
+  const path = join(directory, 'chat.sqlite'), calls = { value: 0 };
+  let store = new SqliteStore(path);
+  const message = store.admit(pictureMessage())!;
+  let images = new ChatImages(settings, store.media, () => true, () => {}, fetchPictures(calls));
+  const [originals] = await Promise.all([images.originals([message], signal()), images.observe(message)]);
+  assert.deepEqual(originals.map(p => p.imageId), ['img_1_1', 'img_1_2']);
+  assert.equal(calls.value, 2);
+  await images.stop(); store.close();
+  store = new SqliteStore(path);
+  images = new ChatImages(settings, store.media, () => true, () => {}, fetchPictures(calls));
+  t.after(async () => { await images.stop(); store.close(); });
+  const inspected = await images.inspect(message, 1, '第二张', signal());
+  assert.ok(inspected instanceof VisualToolResult);
+  assert.equal(inspected.images[0]?.url, originals[1]?.url);
+  assert.equal(calls.value, 2);
+  assert.doesNotMatch(JSON.stringify(store.records({ limit: 20 })), /base64/);
 });
 
-test('temporary caption failures retry only when reused after backoff and stop after three attempts', async () => {
-  const repository = new MemoryRepository(':memory:', settings), message = pictureMessage(), model = new FakeModel();
-  message.segments = message.segments.slice(0, 1);
-  let now = 1000, downloads = 0;
-  const images = new ChatImages(settings, repository, model, () => {}, async () => { downloads++; throw new TypeError('network'); }, undefined, () => now);
-  try {
-    await images.describe(message); await images.describe(message); assert.equal(downloads, 1);
-    now += 59999; await images.describe(message); assert.equal(downloads, 1);
-    now++; await images.describe(message); assert.equal(downloads, 2);
-    now += 299999; await images.describe(message); assert.equal(downloads, 2);
-    now++; await images.describe(message); assert.equal(downloads, 3);
-    now += 86400000; await images.describe(message); assert.equal(downloads, 3);
-    assert.equal(model.requests.length, 0);
-  } finally { await images.stop(); repository.close(); }
+test('shared content survives until the last message is deleted, independent of memory', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'xl-shared-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'chat.sqlite'), store = new SqliteStore(path);
+  t.after(() => store.close());
+  const one = store.admit(pictureMessage())!;
+  const two = store.admit({ ...pictureMessage(), id: 'other', key: 'other' })!;
+  const data = { bytes: Buffer.from('shared'), mime: 'image/png' };
+  await store.media.put(one.seq, 'img_1_1', data);
+  await store.media.put(two.seq, 'img_2_1', data);
+  const files = () => readdir(join(directory, 'media', 'chat.sqlite'));
+  assert.equal((await files()).length, 1);
+  const id = store.conversations().items[0]!.id;
+  store.deleteData({ kind: 'message', id, seq: one.seq });
+  assert.equal(store.media.has('img_1_1'), false);
+  assert.deepEqual(await store.media.get('img_2_1'), data);
+  store.deleteData({ kind: 'message', id, seq: two.seq });
+  assert.deepEqual(await files(), []);
 });
 
+test('capacity and age evict only cached bytes', async t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  db.exec('CREATE TABLE messages(seq INTEGER PRIMARY KEY); CREATE TABLE memory_suppressed(seq INTEGER PRIMARY KEY); INSERT INTO messages VALUES(1),(2)');
+  let now = 0;
+  const cache = new MediaCache(db, undefined, { ttlMs: 100, maxBytes: 5 }, () => now);
+  await cache.put(1, 'img_1_1', { bytes: Buffer.from('one'), mime: 'image/png' });
+  now++;
+  await cache.put(2, 'img_2_1', { bytes: Buffer.from('two'), mime: 'image/png' });
+  assert.equal(cache.has('img_1_1'), false);
+  assert.equal(cache.has('img_2_1'), true);
+  now += 100;
+  assert.equal(await cache.get('img_2_1'), undefined);
+  cache.sweep();
+  assert.equal(db.prepare('SELECT count(*) n FROM media_files').get()?.n, 0);
+  assert.equal(db.prepare('SELECT count(*) n FROM messages').get()?.n, 2);
+});
+
+test('confirmed expired links are skipped, and renewed URLs can be read', async t => {
+  const store = new SqliteStore(':memory:');
+  const message = store.admit(pictureMessage())!;
+  let attempts = 0;
+  const images = new ChatImages(settings, store.media, () => true, () => {}, async url => {
+    attempts++;
+    return String(url).includes('renewed') ? fetchPictures({ value: 0 })(url)
+      : new Response(JSON.stringify({ retcode: -5503007, retmsg: 'download url has expired' }), { status: 403 });
+  });
+  t.after(async () => { await images.stop(); store.close(); });
+  for (let i = 0; i < 2; i++) {
+    const result = await images.inspect(message, 0, '', signal());
+    assert.ok(!(result instanceof VisualToolResult));
+    assert.equal(result.errorCode, 'image_url_expired');
+  }
+  assert.equal(attempts, 1);
+  message.segments = [{ type: 'image', url: 'https://example.qpic.cn/first.png?key=renewed' }];
+  assert.ok(await images.inspect(message, 0, '', signal()) instanceof VisualToolResult);
+  assert.equal(attempts, 2);
+});
+
+test('a deletion during download cannot recreate a cached attachment', async t => {
+  const store = new SqliteStore(':memory:'), started = deferred(), done = deferred();
+  const message = store.admit(pictureMessage())!;
+  const images = new ChatImages(settings, store.media, seq => !!store.record(seq), () => {}, async url => {
+    started.resolve(); await done.promise; return fetchPictures({ value: 0 })(url);
+  });
+  t.after(async () => { await images.stop(); store.close(); });
+  const task = images.inspect(message, 0, '', signal());
+  await started.promise;
+  store.deleteData({ kind: 'message', id: store.conversations().items[0]!.id, seq: message.seq });
+  done.resolve();
+  await assert.rejects(task, /image_not_found/);
+  assert.equal(store.media.has('img_1_1'), false);
+});
+
+test('current images and explicit history inspection work without Memory or caption calls', async t => {
+  const cfg = config(), adapter = new FakeAdapter(), calls = { value: 0 }, background = new FakeModel();
+  cfg.plugins!.entries.push({ id: 'xiaolang-memory', module: './xiaolang-memory/index.mjs', enabled: false });
+  const model = new FakeModel(async input => {
+    const last = input.at(-1)!;
+    if (last.content?.includes('再看一次')) return { role: 'assistant', content: null, tool_calls: [
+      { id: 'look', type: 'function', function: { name: 'inspect_chat_image', arguments: '{"imageId":"img_1_1"}' } }] };
+    return { role: 'assistant', content: '看到了' };
+  });
+  const app = await createApp(cfg, { adapter, model, memoryModel: background, imageFetch: fetchPictures(calls) });
+  t.after(() => app.stop());
+  const message = event('', 1, null);
+  message.segments = [{ type: 'image', url: 'https://example.qpic.cn/first.png' }];
+  adapter.receive!(message); await app.ctx.chat.idle();
+  assert.equal(model.requests[0]?.at(-1)?.images?.length, 1);
+  adapter.receive!(event('再看一次', 2, null)); await app.ctx.chat.idle();
+  assert.equal(model.requests[1]?.findLast(row => row.role === 'user')?.images?.length, 1);
+  const result = model.requests[2]?.find(row => row.role === 'tool')?.content;
+  assert.ok(result);
+  assert.equal(JSON.parse(result).result.available, true);
+  assert.doesNotMatch(result, /base64/);
+  assert.equal(model.requests[2]?.findLast(row => row.role === 'user')?.images?.length, 1);
+  assert.equal(calls.value, 1);
+  assert.equal(background.requests.length, 0);
+  assert.equal(adapter.sent.length, 2);
+  const other = { ...app.ctx.store.record(1)!.message, session: 'another' };
+  const inspect = (message: Message, through: number) => app.ctx.tools.execute({ id: 'forbidden', type: 'function',
+    function: { name: 'inspect_chat_image', arguments: '{"imageId":"img_1_1"}' } }, message, signal(), through);
+  await assert.rejects(inspect(other, 10), /image_not_found/);
+  await assert.rejects(inspect(app.ctx.store.record(1)!.message, 0), /image_not_found/);
+});
 test('deleting an image source also deletes its persisted failure state', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'xiaolang-image-delete-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -128,77 +169,12 @@ test('deleting an image source also deletes its persisted failure state', async 
   } finally { repository.close(); store.close(); }
 });
 
-test('untriggered images are described immediately; multiple text followups carry references without original pixels and tools inspect the selected image', async () => {
-  const options = config(); options.memory = { ...settings, imageDescriptionThinking: 'off' };
-  options.model.imageInspectThinking = 'low';
-  const adapter = new FakeAdapter(), described = deferred<void>(), calls = { value: 0 };
-  const background = new FakeModel(async messages => {
-    const current = messages.at(-1)!;
-    if (current.images?.length) {
-      if (current.content === '请描述这张图片。') { described.resolve(); return { role: 'assistant', content: '一张两列的商品价格表，具体数字需重看原图确认。' }; }
-      assert.equal(current.content, '第二行的价格？');
-      return { role: 'assistant', content: '第二行价格为128元。' };
-    }
-    return { role: 'assistant', content: '{"memories":[]}' };
-  });
-  const model = new FakeModel(async messages => {
-    assert.ok(JSON.stringify(messages).includes('img_1_1'));
-    const last = messages.at(-1)!;
-    if (last.role === 'tool') {
-      const supplied = messages.filter(message => message.images?.length);
-      assert.equal(supplied.length, 1); assert.equal(supplied[0]!.role, 'user');
-      assert.equal(Buffer.from(supplied[0]!.images![0]!.url.split(',')[1]!, 'base64').toString(), 'first-pixels');
-      return { role: 'assistant', content: '第二行是128元。' };
-    }
-    assert.ok(!messages.some(message => message.images?.length), 'later turns must not inherit original pixels');
-    assert.ok(messages.at(-1)!.content?.includes('本轮开始时实际附带的原图（按顺序）：无'));
-    assert.ok(messages.some(message => message.content?.includes('历史图片索引；后台模型生成的描述')));
-    if (last.content?.includes('第二行')) return { role: 'assistant', content: null, tool_calls: [{ id: 'see-first-image', type: 'function', function: { name: 'inspect_chat_image', arguments: '{"imageId":"img_1_1","question":"第二行的价格？"}' } }] };
-    return { role: 'assistant', content: '记得，是商品价格表。' };
-  });
-  const app = await createApp(options, { adapter, model, memoryModel: background, imageFetch: fetchPictures(calls) });
-  try {
-    const image = event('', 1); image.segments = [{ type: 'image', url: 'https://example.qpic.cn/table.png' }];
-    app.ctx.intake.receive(image);
-    await described.promise; await new Promise<void>(resolve => setImmediate(resolve));
-    assert.equal(background.options[0]?.thinking, false);
-    assert.equal(background.options[0]?.reasoningEffort, undefined);
-    assert.equal(adapter.sent.length, 0);
-    assert.equal(calls.value, 1);
-    app.ctx.intake.receive(event('小狼，你记得这张图吗？', 2)); await app.ctx.chat.idle();
-    assert.equal(calls.value, 1);
-    app.ctx.intake.receive(event('小狼，第二行是多少？', 3)); await app.ctx.chat.idle();
-    assert.equal(calls.value, 2);
-    assert.equal(adapter.sent.at(-1)!.text, '第二行是128元。');
-    assert.equal(model.options.at(-1)?.thinking, true);
-    assert.equal(model.options.at(-1)?.reasoningEffort, 'low');
-    assert.equal(model.options[0], undefined, 'normal replies retain the base model settings');
-    assert.ok(app.ctx.historyReader.recent(1).items[0]!.state === 'completed');
-    assert.ok(!JSON.stringify(app.ctx.store.records({ limit: 100 })).includes('base64'), 'persisted history must not contain pixels');
-    app.ctx.intake.receive(event('小狼，你还记得吗？', 4)); await app.ctx.chat.idle();
-    assert.ok(!model.requests.at(-1)!.some(row => row.images?.length));
-    // Forgetting the source also prevents the image tool from reopening it.
-    const memory = await app.ctx.memory.mutate({ action: 'remember', value: { content: '一张表格', kind: 'event', people: ['200'], sources: [1], importance: 2 } }) as { item: { id: string; version: number } };
-    await app.ctx.memory.mutate({ action: 'forget', id: memory.item.id, version: memory.item.version });
-    await assert.rejects(app.ctx.tools.execute({ id: 'blocked-image', type: 'function', function: { name: 'inspect_chat_image', arguments: '{"imageId":"img_1_1","question":"价格？"}' } }, app.ctx.store.record(1)!.message, signal()), /image_not_found/);
-  } finally { await app.stop(); }
-});
-
 test('QQ download fileids cannot share captions; renewing an access key preserves the same resource identity', async () => {
   const first = 'https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=first&rkey=old&spec=0';
   const renewed = 'https://multimedia.nt.qq.com.cn/download?spec=0&rkey=new&fileid=first&appid=1407';
   const second = 'https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=second&rkey=old&spec=0';
   assert.equal(imageKey(first), imageKey(renewed)); assert.notEqual(imageKey(first), imageKey(second));
-  const repository = new MemoryRepository(':memory:', settings), model = new FakeModel();
-  const images = new ChatImages({ ...settings, imageDescriptionThinking: 'high' }, repository, model, () => {}, fetchPictures({ value: 0 }));
-  try {
-    const message = pictureMessage(); message.segments = [{ type: 'image', url: first }, { type: 'image', url: second }];
-    await images.describe(message); assert.equal(model.requests.length, 2);
-    assert.ok(model.options.every(option => option?.thinking && option.reasoningEffort === 'high' && option.maxOutputTokens === 8192));
-    assert.ok(model.options.every(option => option?.timeoutMs === 60000 && option.retries === 0 && option.stop?.length === 0));
-  } finally { await images.stop(); repository.close(); }
 });
-
 test('legacy caption migration discards derived image context but preserves chat and long-term memory', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'xiaolang-caption-migration-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -216,4 +192,65 @@ test('legacy caption migration discards derived image context but preserves chat
   const reopened = new MemoryRepository(path, settings);
   assert.equal(reopened.image('v2:new'), 'correct caption'); reopened.close();
   const chats = new SqliteStore(path, new Map([['memory', memoryCleanup], ['persona', personaCleanup]])); assert.equal(chats.records({ limit: 10 }).length, 1); chats.close();
+});
+
+test('restoring the SQLite backup without media drops stale references and refetches on demand', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'xl-restore-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'chat.sqlite');
+  let store = new SqliteStore(path);
+  const message = store.admit(pictureMessage())!;
+  await store.media.put(message.seq, 'img_1_1', { bytes: Buffer.from('old'), mime: 'image/png' });
+  store.close();
+  await rm(join(directory, 'media'), { recursive: true });
+  store = new SqliteStore(path);
+  store.media.sweep(true);
+  assert.equal(store.media.has('img_1_1'), false);
+  const calls = { value: 0 };
+  const images = new ChatImages(settings, store.media, () => true, () => {}, fetchPictures(calls));
+  t.after(async () => { await images.stop(); store.close(); });
+  assert.ok(await images.inspect(message, 0, '', signal()) instanceof VisualToolResult);
+  assert.equal(calls.value, 1);
+  assert.equal(store.media.has('img_1_1'), true);
+});
+
+test('deleting a quoted picture cannot leave the wrong cached pixels at a reused ordinal', async t => {
+  const store = new SqliteStore(':memory:');
+  const images = new ChatImages(settings, store.media, seq => store.sourceAllowed(seq), () => {}, fetchPictures({ value: 0 }));
+  t.after(async () => { await images.stop(); store.close(); });
+  const source = pictureMessage();
+  source.segments = source.segments.slice(0, 1);
+  const original = store.admit(source)!;
+  const quote = store.admit({ ...pictureMessage(), key: 'quote', id: 'q',
+    segments: [{ type: 'reply', messageId: original.id }, pictureMessage().segments[1]!] })!;
+  await images.observe(quote);
+  assert.equal(store.media.has('img_2_1'), true);
+  store.deleteData({ kind: 'message', id: store.conversations().items[0]!.id, seq: original.seq });
+  const remaining = store.record(quote.seq)!.message;
+  const reopened = await images.inspect(remaining, 0, '', signal());
+  assert.ok(reopened instanceof VisualToolResult);
+  assert.equal(reopened.images[0]?.url, 'data:image/png;base64,' + Buffer.from('second-pixels').toString('base64'));
+});
+
+test('a missing picture and an over-budget picture stay labeled without stopping the reply', async t => {
+  const cfg = config(), adapter = new FakeAdapter(), model = new FakeModel();
+  cfg.memory = { ...memoryDefaults, maxImages: 2 };
+  const calls = { value: 0 };
+  const app = await createApp(cfg, { adapter, model, imageFetch: fetchPictures(calls) });
+  t.after(() => app.stop());
+  const message = event('', 1, null);
+  message.segments = [
+    { type: 'image', url: 'https://example.org/not-qq.png' },
+    { type: 'text', text: '对比一下' },
+    { type: 'image', url: 'https://example.qpic.cn/first.png' },
+    { type: 'image', url: 'https://example.qpic.cn/second.png' },
+  ];
+  adapter.receive!(message);
+  await app.ctx.chat.idle();
+  const current = model.requests[0]!.at(-1)!;
+  assert.equal(current.images?.length, 1);
+  assert.match(current.content!, /未附原图：img_1_1 .*img_1_3/);
+  assert.match(current.content!, /实际附图（按顺序）：img_1_2/);
+  assert.match(current.content!, /img_1_1\]对比一下\[图片 img_1_2\]/);
+  assert.equal(adapter.sent.length, 1);
 });

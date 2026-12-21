@@ -14,7 +14,7 @@ function settings() {
   cfg.memory = { ...memoryDefaults, enabled: true, images: false, batchSeconds: 600, extractionThinking: 'high' };
   return cfg;
 }
-const empty = () => new FakeModel(async () => ({ role: 'assistant', content: '{"memories":[]}' }));
+const empty = () => new FakeModel(async () => ({ role: 'assistant', content: null, tool_calls: [{ id: 'end', type: 'function', function: { name: 'finish', arguments: '{}' } }] }));
 
 test('sparse arrivals wait from the first pending message, then extract once without duplicating new text in reference', async t => {
   const now = Date.now(); t.mock.timers.enable({ apis: ['Date'], now });
@@ -30,7 +30,7 @@ test('sparse arrivals wait from the first pending message, then extract once wit
   assert.equal(model.requests.length, 1);
   const input = JSON.parse(model.requests[0]![1]!.content!);
   assert.deepEqual(input.messages.map((row: { seq: number }) => row.seq), [1, 2]);
-  assert.ok(!input.conversation.some((row: { seq: number }) => [1, 2].includes(row.seq)));
+  assert.equal(input.conversation, undefined);
   assert.equal(memory.status().processedThrough, 2);
   assert.equal(model.options[0]?.reasoningEffort, 'high');
 });
@@ -63,7 +63,7 @@ test('restart preserves a partially collected batch and its original deadline', 
 test('an unsuccessful batch retains its cursor and new arrivals cannot bypass the retry cooldown', async t => {
   const now = Date.now(); t.mock.timers.enable({ apis: ['Date'], now }); const cfg = settings(); cfg.memory!.batchSize = 2;
   let attempts = 0;
-  const model = new FakeModel(async () => { if (++attempts === 1) throw new Failure('unavailable'); return { role: 'assistant', content: '{"memories":[]}' }; });
+  const model = new FakeModel(async () => { if (++attempts === 1) throw new Failure('unavailable'); return { role: 'assistant', content: null, tool_calls: [{ id: 'end', type: 'function', function: { name: 'finish', arguments: '{}' } }] }; });
   const app = await createApp(cfg, { adapter: new FakeAdapter(), model: new FakeModel(), memoryModel: model }); t.after(() => app.stop());
   const memory = app.ctx.memory as ChatMemory;
   app.ctx.intake.receive(event('第一条', 1)); app.ctx.intake.receive(event('第二条', 2)); await memory.process(false);

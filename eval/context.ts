@@ -38,7 +38,6 @@ export interface EvalContext {
   deepseekModel(settings: Partial<ConstructorParameters<typeof DeepSeekModel>[0]> & { name: string }): DeepSeekModel;
   /** Persona text of the snapshot's deployment: base persona plus the character anchor and reply style. */
   persona: string;
-  bailian: { key: string; baseUrl: string };
   /** Records in seq order as the chat pipeline sees them (replies resolved to their source message). */
   records(session: string, options?: { after?: number; before?: number }): ChatRecord[];
   sessions(): { session: string; count: number }[];
@@ -64,7 +63,7 @@ export function openEval(task: string, runCap?: number): EvalContext {
   const env = readEnv(join(snapshotRoot, '.env'));
   const settings = object(JSON.parse(readFileSync(join(snapshotRoot, 'data/settings.json'), 'utf8')));
   const active = object(settings?.active);
-  const secrets = object(active?.secrets), memory = object(active?.memory);
+  const secrets = object(active?.secrets);
   const deepseekKey = env.DEEPSEEK_API_KEY ?? (typeof secrets?.deepseek === 'string' ? secrets.deepseek : undefined);
   if (!deepseekKey) throw new Failure('eval_missing_deepseek_key');
   const ledger = new EvalLedger(join(evalRoot, 'ledger.json'), task, runCap);
@@ -75,7 +74,6 @@ export function openEval(task: string, runCap?: number): EvalContext {
     database, db, store, ledger, fetch: guarded, deepseek,
     deepseekModel: settings => new DeepSeekModel({ baseUrl: 'https://api.deepseek.com', thinking: false, timeoutMs: 120000, maxOutputTokens: 1024, retries: 1, ...settings }, deepseekKey, guarded),
     persona: personaText(),
-    bailian: { key: typeof secrets?.embedding === 'string' ? secrets.embedding : '', baseUrl: typeof memory?.embeddingBaseUrl === 'string' ? memory.embeddingBaseUrl : '' },
     records(session, options = {}) {
       const result: ChatRecord[] = [];
       let after = options.after ?? 0;

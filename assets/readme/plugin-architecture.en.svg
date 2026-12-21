@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="420" viewBox="0 0 900 420" role="img" aria-labelledby="title desc">
 <title id="title">Build Xiaolang with plugins</title>
-<desc id="desc">Replace adapters and models; combine memory, learning, tools, and the panel through Cordis services.</desc>
+<desc id="desc">Replace adapters and models; combine memory, persona, tools, and the panel through Cordis services.</desc>
 <defs><linearGradient id="paper" x2="1" y2="1"><stop stop-color="#faf7f1"/><stop offset="1" stop-color="#f1e7d9"/></linearGradient></defs>
 <style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;text-anchor:middle}.label{font-size:27px;font-weight:600;fill:#5b4435}.line{fill:none;stroke:#c4a282;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}</style>
 <rect x="1" y="1" width="898" height="418" rx="24" fill="url(#paper)" stroke="#e5d6c4"/>

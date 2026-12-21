@@ -2,9 +2,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { textTokens } from '../../src/context-budget.js';
-import { ChatImages } from '../../src/chat-images.js';
-import { memoryDefaults } from '../../src/memory-config.js';
-import { MemoryRepository } from '../../src/memory-store.js';
+import { pictures } from '../../src/chat-images.js';
 import { segmentPolicy, targetTokens } from '../../src/memory-segments.js';
 import { SummaryWorker } from '../../src/memory-summary.js';
 import { estimateRequest } from '../budget.js';
@@ -12,7 +10,7 @@ import { evalRoot, snapshotRoot } from '../context.js';
 import type { EvalContext } from '../context.js';
 
 /**
- * Replays the segmented summarizer over the snapshot (Docs/重构方案.md §4.5–4.6): exports the legacy rolling summaries
+ * Replays the segmented summarizer over the snapshot: exports the legacy rolling summaries
  * for comparison, then summarizes every session's range exactly as the background worker would after migration.
  *
  *   npm run eval -- segments --dry            estimate the number of requests and their cost without calling a model
@@ -23,14 +21,12 @@ export async function segments(context: EvalContext, args: string[]) {
   const option = (name: string) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
   const dry = args.includes('--dry'), maxJobs = Number(option('--max-jobs') ?? Infinity), prefix = option('--session') ?? '';
   const legacy = exportLegacy();
-  const settings = { ...memoryDefaults, embeddingDimensions: 1024 };
-  const repository = new MemoryRepository(context.database, settings);
-  const images = new ChatImages(settings, repository, context.deepseek, () => {});
+  const repository = context.store;
   const records = (session: string, after: number, before?: number) => {
     const rows = [];
     for (;;) {
       const page = context.store.records({ session, after, before, limit: 500 });
-      rows.push(...page.filter(row => !repository.suppressed(row.seq)));
+      rows.push(...page.filter(row => repository.sourceAllowed(row.seq)));
       if (page.length < 500) return rows;
       after = page.at(-1)!.seq;
     }
@@ -40,7 +36,7 @@ export async function segments(context: EvalContext, args: string[]) {
     rangeStart: context.store.rangeStart.bind(context.store) };
   const events: { code: string; details: Record<string, unknown>; at: number }[] = [];
   const worker = new SummaryWorker({ segments: repository.segments, messages, records, model: context.deepseek, modelName: 'deepseek-flash', thinking: () => 'off',
-    pictures: row => row.direction === 'in' ? images.references(row.message).map(picture => ({ imageId: picture.imageId, description: picture.description ?? '' })) : [],
+    pictures: row => row.direction === 'in' ? pictures(row.message).map(picture => ({ imageId: picture.imageId, description: '' })) : [],
     event: (code, details) => { events.push({ code, details, at: Date.now() }); console.info(code, JSON.stringify(details)); } });
 
   const plan = [...allowed].map(session => {
@@ -59,7 +55,7 @@ export async function segments(context: EvalContext, args: string[]) {
   const worstCny = chunks * estimateRequest(url, chunkBody) + merges * estimateRequest(url, mergeBody);
   console.info(`计划：${plan.length} 个会话，约 ${chunks} 次分段请求、${merges} 次合并请求；按最坏情况（全部未命中缓存、输出到上限）约 ¥${worstCny.toFixed(3)}`);
   for (const item of plan) console.info(`  ${item.session.slice(0, 60)} · ${item.rows} 条 · ${item.tokens} Token · ${item.chunks} 段`);
-  if (dry) { repository.close(); return { dry: true, plan, chunks, merges, worstCny, legacy }; }
+  if (dry) {  return { dry: true, plan, chunks, merges, worstCny, legacy }; }
 
   const started = Date.now();
   let jobs = 0;
@@ -81,7 +77,7 @@ export async function segments(context: EvalContext, args: string[]) {
       legacy: legacy.find(item => item.session === session) ?? null,
       active: active.map(segment => ({ level: segment.level, from: segment.from, through: segment.through, tokens: segment.tokens, state: segment.state, body: segment.body })) };
   });
-  repository.close();
+
   return { jobs, durationMs: Date.now() - started, sessions, failures: events.filter(event => event.code === 'memory_segment_failed'),
     discarded: events.filter(event => event.code === 'memory_segment_discarded').length, plan };
 }

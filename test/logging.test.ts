@@ -22,7 +22,7 @@ test('process events correlate intake, trigger, queue, model and confirmed reply
   await app.ctx.chat.idle();
   const process = entries.filter(entry => entry.code !== 'application_ready');
   assert.deepEqual(process.map(entry => entry.code), ['message_received', 'trigger_matched', 'turn_queued', 'turn_started',
-    'model_started', 'model_completed', 'reply_generated', 'send_started', 'send_confirmed', 'turn_completed']);
+    'model_started', 'model_completed', 'tool_started', 'reply_generated', 'send_started', 'send_confirmed', 'tool_completed', 'turn_completed']);
   assert.equal(process[0]?.scope, 'private');
   assert.equal(process[0]?.preview, 'Hello');
   assert.equal(process[1]?.reason, 'private');

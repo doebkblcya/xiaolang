@@ -4,8 +4,6 @@ import { code } from '../src/errors.js';
 import { evalRoot, openEval } from './context.js';
 import type { EvalContext } from './context.js';
 import { segments } from './tasks/segments.js';
-import { expression } from './tasks/expression.js';
-import { memoryImport, memoryLabels, memoryRecall } from './tasks/memory.js';
 
 /**
  * Offline evaluation entry point: `npm run eval -- <task> [--max-cny 0.5]`.
@@ -14,10 +12,6 @@ import { memoryImport, memoryLabels, memoryRecall } from './tasks/memory.js';
  */
 const tasks: Record<string, (context: EvalContext, args: string[]) => Promise<unknown>> = {
   segments,
-  'memory-labels': memoryLabels,
-  'memory-import': memoryImport,
-  'memory-recall': memoryRecall,
-  expression,
 };
 
 async function main(): Promise<void> {

@@ -4,14 +4,10 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DeepSeekModel } from '../src/model.js';
-import { Sender, outputSchema } from '../src/output.js';
-import { SqliteStore } from '../src/store.js';
-import { normalize } from '../src/messages.js';
+import { outputSchema } from '../src/output.js';
 import { ConfigurationStore } from '../src/configuration.js';
-import { createApp } from '../src/app.js';
-import type { Adapter, Model } from '../src/contracts.js';
 import { Failure } from '../src/errors.js';
-import { config, event, FakeAdapter } from './fixtures.js';
+import { config } from './fixtures.js';
 
 const signal = () => new AbortController().signal;
 function sse(events: unknown[], done = true): Response {
@@ -47,68 +43,13 @@ test('stream interruption and downstream send failure do not retry an emitted re
   }
 });
 
-test('group streaming delivers sentences before completion and reserves fifth reply for the remainder', async t => {
-  const store = new SqliteStore(':memory:'); t.after(() => store.close());
-  const adapter = new FakeAdapter(); adapter.capabilities = { ...adapter.capabilities, maxTextChars: 100 };
-  const message = store.admit(normalize(event('小狼'), adapter, [])!)!;
-  const turn = store.createTurn(message, 'keyword');
-  const stream = new Sender(store, adapter, 100).openStream(turn, signal());
-  await stream.write('一。二。三。四。五。六。七。');
-  assert.deepEqual(adapter.sent.map(item => item.text), ['一。', '二。', '三。', '四。']);
-  await stream.finish([{ role: 'assistant', content: '一。二。三。四。五。六。七。' }]);
-  assert.deepEqual(adapter.sent.map(item => item.text), ['一。', '二。', '三。', '四。', '五。六。七。']);
-  assert.equal(store.detail(turn.id)?.reply, '一。二。三。四。五。六。七。');
-});
-
-test('native streaming updates one bubble and keeps only confirmed text on lost receipt', async t => {
-  const store = new SqliteStore(':memory:'); t.after(() => store.close());
-  const adapter: Adapter = new FakeAdapter(); adapter.capabilities.nativeStreaming = true;
-  const frames: { text: string; index: number; done: boolean; streamId?: string }[] = [];
-  let fail = false;
-  adapter.streamReply = async (_message, text, index, done, streamId) => { frames.push({ text, index, done, streamId }); if (fail) throw new Failure('lost_receipt', true); return { id: 'bubble' }; };
-  const message = store.admit(normalize(event('hello', 1, null), adapter, [])!)!, turn = store.createTurn(message, 'private');
-  const stream = new Sender(store, adapter, 100).openStream(turn, signal());
-  await stream.write('你好'); await stream.write('，小狼。'); await stream.finish([{ role: 'assistant', content: '你好，小狼。' }]);
-  assert.deepEqual(frames, [{ text: '你好', index: 0, done: false, streamId: undefined }, { text: '你好，小狼。', index: 1, done: true, streamId: 'bubble' }]);
-  assert.equal(store.inspectSends(turn.id).length, 1);
-  const next = store.admit(normalize(event('next', 2, null), adapter, [])!)!, nextTurn = store.createTurn(next, 'private');
-  const interrupted = new Sender(store, adapter, 100).openStream(nextTurn, signal());
-  await interrupted.write('确认部分'); fail = true; await interrupted.write('未确认部分');
-  await assert.rejects(interrupted.finish([]), { code: 'lost_receipt' });
-  assert.equal(store.inspectSends(nextTurn.id)[0]?.state, 'unknown');
-  assert.equal(store.detail(nextTurn.id)?.reply, '确认部分');
-});
-
-test('overlong fifth group reply is explicit and never sends a sixth message', async t => {
-  const store = new SqliteStore(':memory:'); t.after(() => store.close()); const adapter = new FakeAdapter();
-  const message = store.admit(normalize(event('小狼'), adapter, [])!)!, turn = store.createTurn(message, 'keyword');
-  const stream = new Sender(store, adapter, 50).openStream(turn, signal());
-  await stream.write('一。二。三。四。' + '余'.repeat(80));
-  await assert.rejects(stream.finish([{ role: 'assistant', content: 'unused' }]), { code: 'qq_reply_part_limit' });
-  assert.equal(adapter.sent.length, 5); assert.match(adapter.sent[4]!.text, /剩余内容未发送/);
-  assert.ok(Array.from(adapter.sent[4]!.text).length <= 50);
-});
-
-test('streamed tool execution continues to final reply through the ordinary main chain', async t => {
-  let step = 0;
-  const model: Model = { complete: async () => { throw new Error('must stream'); }, stream: async (_messages, _tools, _signal, write) => {
-    if (step++ === 0) return { role: 'assistant', content: null, tool_calls: [{ id: 'time', type: 'function', function: { name: 'current_time', arguments: '{}' } }] };
-    await write('现在'); await write('收到。'); return { role: 'assistant', content: '现在收到。' };
-  } };
-  const settings = config(); settings.output = { mode: 'streaming' }; const adapter = new FakeAdapter();
-  const app = await createApp(settings, { model, adapter }); t.after(() => app.stop());
-  adapter.receive!(event('小狼')); await app.ctx.chat.idle();
-  assert.deepEqual(adapter.sent.map(item => item.text), ['现在收到。']);
-  assert.equal(app.ctx.historyReader.recent(1).items[0]?.state, 'completed');
-});
-
 test('builtin output settings survive reload and its disable control is available', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'xiaolang-stream-')); t.after(() => rm(directory, { recursive: true, force: true }));
-  const value = config(); value.database = join(directory, 'data', 'db.sqlite'); const path = join(directory, 'config.json'); await writeFile(path, JSON.stringify(value));
+  const value = config(); value.output = { mode: 'streaming' }; value.database = join(directory, 'data', 'db.sqlite'); const path = join(directory, 'config.json'); await writeFile(path, JSON.stringify(value));
   const store = await ConfigurationStore.load(path, () => {}, () => true, {});
   store.bindPlugins(() => [{ id: 'xiaolang-output', title: '统一发送', module: 'builtin', kind: 'builtin', state: 'active', dependencies: [], provides: ['output'] }]);
   store.registerPlugin('xiaolang-output', outputSchema);
   const detail = await store.plugin('xiaolang-output'); assert.equal(detail.canToggle, true);
-  await store.savePlugin('xiaolang-output', { revision: detail.revision, config: { mode: 'streaming' } });
-  const boot = await ConfigurationStore.load(path, () => {}, () => true, {}); assert.equal(boot.config.output?.mode, 'streaming');
+  await store.savePlugin('xiaolang-output', { revision: detail.revision, config: { tidy: false } });
+  const boot = await ConfigurationStore.load(path, () => {}, () => true, {}); assert.equal(boot.config.output?.tidy, false);
 });

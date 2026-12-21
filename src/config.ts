@@ -33,7 +33,7 @@ export interface Config {
   groupIds: string[];
   chatEnabled: boolean;
   trigger?: { privateReply: boolean; groupMention: boolean; groupReply?: boolean; groupKeywords: boolean; words: string[]; proactive?: ProactiveSettings };
-  output?: { mode: 'normal' | 'streaming'; tidy?: boolean };
+  output?: { mode?: 'normal' | 'streaming'; tidy?: boolean };
   memory?: MemoryConfig;
   tooling?: ToolingConfig;
   failureFeedback?: { enabled: boolean };
@@ -52,7 +52,7 @@ const schema = {
   properties: {
     adapter: { type: 'object', additionalProperties: false, required: ['module'], properties: { module: text, config: { type: 'object' } } },
     database: text, persona: text,
-    character: { type: 'object', additionalProperties: false, required: ['anchor', 'replyStyle', 'learningEnabled'], properties: personaProperties },
+    character: { type: 'object', additionalProperties: false, required: ['anchor', 'replyStyle'], properties: personaProperties },
     triggerWords: { type: 'array', maxItems: 100, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 100 } },
     groupIds: { type: 'array', maxItems: 1000, uniqueItems: true, items: identifier }, chatEnabled: { type: 'boolean' },
     trigger: { type: 'object', additionalProperties: false, required: ['privateReply', 'groupMention', 'groupKeywords', 'words'], properties: {
@@ -60,8 +60,8 @@ const schema = {
       words: { type: 'array', maxItems: 100, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 100 } },
       proactive: proactiveSchema,
     } },
-    output: { type: 'object', additionalProperties: false, required: ['mode'], properties: { mode: { enum: ['normal', 'streaming'] }, tidy: { type: 'boolean' } } },
-    memory: { type: 'object', additionalProperties: false, required: Object.keys(memoryProperties).filter(key => !key.endsWith('Thinking') && !optionalMemoryKeys.has(key)), properties: memoryProperties },
+    output: { type: 'object', additionalProperties: false, properties: { mode: { enum: ['normal', 'streaming'] }, tidy: { type: 'boolean' } } },
+    memory: { type: 'object', additionalProperties: false, required: Object.keys(memoryProperties).filter(key => !key.endsWith('Thinking') && !optionalMemoryKeys.has(key)), properties: { ...memoryProperties, imageDescriptionThinking: { enum: ['off', 'low', 'high', 'max'] } } },
     tooling: { type: 'object', additionalProperties: false, required: Object.keys(toolingSchemas), properties: toolingSchemas },
     failureFeedback: { type: 'object', additionalProperties: false, required: ['enabled'], properties: { enabled: { type: 'boolean' } } },
     logging: { type: 'object', additionalProperties: false, properties: {
@@ -109,10 +109,9 @@ export function validateConfig(raw: unknown): Config {
     || baseUrl.username || baseUrl.password || baseUrl.search || baseUrl.hash) throw new Failure('invalid_url');
   const character = personaSettings(raw);
   const prompt = character.anchor + character.replyStyle;
-  const learnedReserve = raw.character ? 1800 : 0;
-  if (raw.limits.contextTokens === undefined ? prompt.length + learnedReserve + 500 >= raw.limits.contextChars!
-    : textTokens(prompt) + learnedReserve + raw.model.maxOutputTokens + raw.limits.toolResultChars + 1024 >= raw.limits.contextTokens) throw new Failure('persona_exceeds_context');
-  if (raw.memory) {
+  if (raw.limits.contextTokens === undefined ? prompt.length + 500 >= raw.limits.contextChars!
+    : textTokens(prompt) + raw.model.maxOutputTokens + raw.limits.toolResultChars + 1024 >= raw.limits.contextTokens) throw new Failure('persona_exceeds_context');
+  if (raw.memory?.embeddingBaseUrl) {
     let url: URL;
     try { url = new URL(raw.memory.embeddingBaseUrl); } catch { throw new Failure('invalid_url'); }
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Failure('invalid_url');

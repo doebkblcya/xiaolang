@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="420" viewBox="0 0 900 420" role="img" aria-labelledby="title desc">
 <title id="title">用插件组合小狼</title>
-<desc id="desc">接入与模型可替换，记忆、学习、工具与面板通过 Cordis 服务协作。</desc>
+<desc id="desc">接入与模型可替换，记忆、人设、工具与面板通过 Cordis 服务协作。</desc>
 <defs><linearGradient id="paper" x2="1" y2="1"><stop stop-color="#faf7f1"/><stop offset="1" stop-color="#f1e7d9"/></linearGradient></defs>
 <style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;text-anchor:middle}.label{font-size:27px;font-weight:600;fill:#5b4435}.line{fill:none;stroke:#c4a282;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}</style>
 <rect x="1" y="1" width="898" height="418" rx="24" fill="url(#paper)" stroke="#e5d6c4"/>
@@ -17,7 +17,7 @@
 <rect x="30" y="286" width="196" height="90" rx="16" fill="#fffdf9" stroke="#e3d4c2"/>
 <text class="label" x="128" y="340">记忆与检索</text>
 <rect x="244" y="286" width="196" height="90" rx="16" fill="#fffdf9" stroke="#e3d4c2"/>
-<text class="label" x="342" y="340">人设与学习</text>
+<text class="label" x="342" y="340">人设与表达</text>
 <rect x="460" y="286" width="196" height="90" rx="16" fill="#fffdf9" stroke="#e3d4c2"/>
 <text class="label" x="558" y="340">工具与提醒</text>
 <rect x="674" y="286" width="196" height="90" rx="16" fill="#fffdf9" stroke="#e3d4c2"/>

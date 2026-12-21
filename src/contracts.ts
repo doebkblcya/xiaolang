@@ -76,35 +76,40 @@ export interface ModelOptions {
 export interface Adapter {
   platform: string;
   account: string;
-  capabilities: { groupMessages: 'all' | 'mentions'; maxTextChars: number; maxReplyParts?: number; nativeStreaming?: boolean };
+  capabilities: { groupMessages: 'all' | 'mentions'; maxTextChars: number; maxReplyParts?: number };
   start(receive: (message: IncomingMessage) => void): Promise<void> | void;
   stop(): Promise<void> | void;
   connectionStatus?(): string;
   groupName?(group: string): Promise<string | undefined>;
   conversationStatus?(target: PushTarget): Promise<Record<string, unknown>>;
   replyLimits?(message: Message): { parts: number; ageMs: number };
-  streamReply?(message: Message, text: string, index: number, done: boolean, streamId: string | undefined, signal: AbortSignal): Promise<SendReceipt>;
   reply(message: Message, text: string, part: number, signal: AbortSignal): Promise<SendReceipt>;
   push?(target: PushTarget, text: string, sequence: number, signal: AbortSignal): Promise<SendReceipt>;
 }
 export interface SendReceipt { id: string; reference?: string; timestamp?: string; remaining?: number }
 export interface PushTarget { platform: string; account: string; scope: 'private' | 'group'; recipient: string }
 export type TurnState = 'queued' | 'running' | 'sending' | 'completed' | 'failed' | 'cancelled' | 'unknown' | 'expired';
+export interface Observation { id: string; inputs: number[] }
+/** Stored by old versions. Only used when displaying historical turns. */
 export interface ReplyPlan { id: string; through: number; replies: { seq: number; reason: string }[] }
-export interface Turn { id: string; message: Message; reason: string; plan?: ReplyPlan }
+export interface Turn { id: string; message: Message; reason: string; observation?: Observation; through?: number }
 export interface SendRecord { part: number; text: string; state: 'pending' | 'sending' | 'sent' | 'failed' | 'unknown'; platformId?: string }
+export interface HistoryFilter { direction?: 'in' | 'out'; fromTime?: number; toTime?: number }
 export interface Store {
+  sourceAllowed(seq: number): boolean;
   pushDelivered?(source: number, execution: string, text: string, receipt: string, time: number, reference?: string): void;
   saveReceipt?(turn: string, part: number, receipt: SendReceipt): void;
   records(query: { after?: number; before?: number; fence?: number; session?: string; limit: number; incoming?: boolean }): ChatRecord[];
   record(seq: number): ChatRecord | undefined;
   admit(message: Message): Message | undefined;
   history(message: Message, limit: number): ModelMessage[];
-  createTurn(message: Message, reason: string, plan?: ReplyPlan): Turn;
+  createTurn(message: Message, reason: string, observation?: Observation): Turn;
   state(id: string, state: TurnState, code?: string): void;
   draft(id: string, text: string, protocol: ModelMessage[]): void;
-  prepareSend(id: string, parts: string[]): void;
-  streamIntent(id: string, part: number, text: string): void;
+  prepareSend(id: string, parts: string[], offset?: number): void;
+  startRun(turns: Turn[], through: number, personaRevision?: string): void;
+  finishRun(id: string, state: TurnState): void;
+
   sendState(id: string, part: number, state: SendRecord['state'], platformId?: string): void;
   delivered(turn: Turn, text: string, protocol: ModelMessage[], platformIds: string[]): void;
   confirmSend(turn: Turn, part: number, platformId: string, text: string, protocol: ModelMessage[], platformIds: string[]): void;
@@ -116,7 +121,7 @@ export interface Store {
   /** Seqs of a session's stored messages with from <= seq <= through, ascending. */
   sessionSeqs?(session: string, from: number, through: number): number[];
   /** Newest seqs of one session before `before` whose text contains every term (and, given a sender, that they sent). */
-  searchText?(session: string, terms: string[], before: number, limit: number, sender?: string): number[];
+  searchText?(session: string, terms: string[], before: number, limit: number, sender?: string, filter?: HistoryFilter): number[];
   /** The seq of a session's `count`-th newest message, or of its oldest when it has fewer. */
   rangeStart?(session: string, count: number): number | undefined;
 }
@@ -136,15 +141,9 @@ export interface Reminders {
 }
 export interface Persona {
   prompt(message: Message): string;
-  promptParts?(message: Message): { instructions: string; reference: string };
-  /** This turn's expression references (the group's form statistics and human exemplars); empty when there are none. */
-  prepare?(message: Message, signal: AbortSignal): Promise<string>;
-  status(): Record<string, unknown>;
-  list(): unknown;
-  detail(id: string): unknown;
-  mutate(input: unknown): unknown;
-  learn(): Promise<unknown>;
-  stop(): Promise<void>;
+  snapshot?(): { instructions: string; revision: string };
+  documents(): { anchor: string; replyStyle: string; revision: string; preview: string; canRestore: boolean; suggestion: { anchor: string; replyStyle: string } };
+  save(input: unknown): ReturnType<Persona['documents']>;
 }
 export interface PreparedMemory {
   /** Raw messages after the summary watermark, oldest first; `historySeqs` holds each message's seq. */
@@ -153,7 +152,7 @@ export interface PreparedMemory {
   segments?: { id: string; from: number; through: number; text: string }[];
   /** Recall candidates, best first. The turn's context plan decides how many fit. */
   recall?: { id: string; text: string }[];
-  context: string; images: { url: string }[];
+  context: string; images: { url: string }[]; imageIds?: string[];
   parts?: { instructions: string; current: string };
 }
 export interface SegmentView {
@@ -168,8 +167,6 @@ export interface Memory {
   planned?(turn: string, plan: { sections: Record<string, { keys: string[]; tokens: number; offered: number; dropped: number }>; used: number; budget: number }): void;
   imageDetails?(message: Pick<Message, 'seq' | 'segments'>): ImageDescription[];
   sourceAllowed?(seq: number): boolean;
-  /** Embeds texts with the memory store's embedding model; fails with `embedding_key_missing` without a key. */
-  embed?(texts: string[], purpose: 'embedding_expression' | 'embedding_index', signal: AbortSignal): Promise<number[][]>;
   imageContext?(message: Message): string;
   prepare(turn: Turn, signal: AbortSignal): Promise<PreparedMemory | undefined>;
   status(): Record<string, unknown>;
@@ -184,19 +181,17 @@ export interface Scheduler {
 }
 export interface Trigger {
   match(message: Message): string | undefined;
-  observe?(message: Message, dispatch: (message: Message, reason: string, plan?: ReplyPlan) => void): void;
+  observe?(message: Message, dispatch: (message: Message, reason: string, observation?: Observation) => void): void;
   queued?(message: Message, reason: string): void;
   settled?(message: Message, replied: boolean): void;
-  current?(message: Message): boolean;
-  begin?(message: Message): AbortSignal | undefined;
-  beforeReply?(message: Message, signal: AbortSignal): Promise<void>;
+  beforeReply?(message: Message, signal: AbortSignal): void | Promise<void>;
   /** An autonomous reply to this message was delivered; only delivered replies count against the send quota. */
   delivered?(message: Message): void;
   idle?(): Promise<void>;
   clear?(): Promise<void>;
 }
 export interface Intake { receive(event: unknown): void; status?(): { lastMessage?: string } }
-export interface ToolContext { message: Message; signal: AbortSignal }
+export interface ToolContext { message: Message; signal: AbortSignal; through?: number }
 export interface ToolSourceStatus {
   state: 'ready' | 'disabled' | 'connecting' | 'error' | 'empty';
   label: string;
@@ -228,15 +223,10 @@ export interface Tools {
   schemas(message?: Message): ToolSchema[];
   list(): { name: string; title?: string; summary?: string; owner?: string; description: string; source: string; access: 'everyone' | 'admin'; effect: 'read' | 'write' }[];
   timeout(name: string): number | undefined;
-  execute(call: ToolCall, message: Message, signal: AbortSignal): Promise<unknown>;
-}
-export interface ReplyStream {
-  write(delta: string): Promise<void>;
-  finish(protocol: ModelMessage[]): Promise<void>;
+  execute(call: ToolCall, message: Message, signal: AbortSignal, through?: number): Promise<unknown>;
 }
 export interface Output {
-  openStream?(turn: Turn, signal: AbortSignal): ReplyStream;
-  send(turn: Turn, text: string, protocol: ModelMessage[], signal: AbortSignal): Promise<void>;
+  reply(turn: Turn, messages: string[], offset: number, signal: AbortSignal, reserveFinal?: boolean): Promise<{ sent: number; remaining: number; receipts: { part: number; id: string }[] }>;
   feedback?(turn: Turn, text: string, signal: AbortSignal): Promise<boolean>;
 }
 export interface FaultFeedback { notify(turn: Turn, failure: string, signal: AbortSignal): Promise<void> }
@@ -261,6 +251,7 @@ export interface TurnView {
   plan?: ReplyPlan;
 }
 export interface TurnDetail extends TurnView {
+  run?: { id: string; personaRevision?: string; through: number; inputs: number[]; state: string; started: number; ended: number | null };
   sends: { part: number; kind?: 'reply' | 'feedback'; text: string; state: string; receipt: string | null }[];
   tools: { name: string; state: string }[];
 }
@@ -280,6 +271,7 @@ export interface ImageDescription {
   description?: string; errorCode?: string; retryAt?: number | null;
 }
 export interface HistoryReader {
+  exportText(id: string, from: number, until: number): { text: string; count: number };
   message(id: string, seq: number): { message: Message; turn?: TimelineItem['turn'] };
   deleteData(input: unknown): Promise<unknown>;
   cacheConversationName(id: string, name: string): void;
@@ -324,6 +316,7 @@ declare module 'cordis' {
     xiaolangRuntime: Runtime;
     configuration: Configuration;
     faultFeedback: FaultFeedback;
+    conversation: import('./conversation.js').Conversation;
     memory: Memory;
     persona: Persona;
     mcp: { status(): unknown[] };

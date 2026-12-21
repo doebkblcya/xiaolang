@@ -78,7 +78,8 @@ test('tool continuation preserves IDs and reasoning; final result alone is deliv
   assert.equal(JSON.stringify(adapter.sent).includes('先查询'), false);
   app.ctx.intake.receive(event('小狼再说一遍', 2));
   await app.ctx.chat.idle();
-  assert.ok(model.requests[2]!.some(message => message.reasoning_content === 'final-provider-state'));
+  assert.ok(!model.requests[2]!.some(message => message.reasoning_content));
+  assert.ok(model.requests[2]!.some(message => message.content === '当前时间已查询。'));
 });
 
 test('stopping and replacing chat leaves observation alive and never doubles the default reply', async t => {
@@ -131,9 +132,9 @@ test('a successful side effect is not replayed when the next model request fails
   assert.equal(store.inspectTurn(turnId)?.state, 'failed');
 });
 
-test('the last step forbids tools, so a turn that keeps searching still answers', async t => {
+test('the last step keeps reply available, so a turn that keeps searching still answers', async t => {
   const settings = config(); settings.limits.steps = 3;
-  const model: FakeModel = new FakeModel(async (): Promise<ModelMessage> => model.options.at(-1)?.toolChoice === 'none'
+  const model: FakeModel = new FakeModel(async (_, tools): Promise<ModelMessage> => tools.every(tool => tool.function.name === 'reply')
     ? { role: 'assistant', content: '没找到原文。' }
     : { role: 'assistant', content: null, tool_calls: [{ id: `look-${model.requests.length}`, type: 'function', function: { name: 'look', arguments: '{}' } }] });
   const adapter = new FakeAdapter();
@@ -142,7 +143,7 @@ test('the last step forbids tools, so a turn that keeps searching still answers'
   app.ctx.tools.register({ name: 'look', description: 'test', parameters: { type: 'object', properties: {}, additionalProperties: false }, execute: async () => 'nothing' });
   app.ctx.intake.receive(event('小狼', 1));
   await app.ctx.chat.idle();
-  assert.deepEqual(model.options.map(option => option?.toolChoice), [undefined, undefined, 'none']);
+  assert.equal(model.requests.length, 3);
   assert.deepEqual(adapter.sent.map(row => row.text), ['没找到原文。']);
 });
 

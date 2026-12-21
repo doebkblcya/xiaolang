@@ -4,7 +4,6 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStore } from '../src/store.js';
-import { MemoryRepository } from '../src/memory-store.js';
 import { memoryDefaults } from '../src/memory-config.js';
 import { cleanup as memoryCleanup } from '../src/memory-cleanup.js';
 import { normalize } from '../src/messages.js';
@@ -22,7 +21,7 @@ async function fixture(t: { after(run: () => Promise<void>): void }, count: numb
   const directory = await mkdtemp(join(tmpdir(), 'xiaolang-segments-'));
   const path = join(directory, 'chat.sqlite');
   const store = new SqliteStore(path, new Map([['memory', memoryCleanup]]));
-  const memory = new MemoryRepository(path, { ...memoryDefaults, embeddingDimensions: 3 });
+  const memory = store;
   for (let i = 1; i <= count; i++) store.admit(normalize(event(`第${i}条消息，聊点日常的事情`, i, 'G'), new FakeAdapter(), [])!);
   let calls = 0;
   const model = new FakeModel(reply ?? (async () => ({ role: 'assistant', content: `摘要${++calls}` })));
@@ -37,7 +36,7 @@ async function fixture(t: { after(run: () => Promise<void>): void }, count: numb
   };
   const worker = new SummaryWorker({ segments: memory.segments, messages: store, records, model, modelName: 'fake', thinking: () => 'off', policy });
   const session = store.records({ limit: 1 })[0]!.session;
-  t.after(async () => { await worker.stop(); memory.close(); store.close(); await rm(directory, { recursive: true, force: true }); });
+  t.after(async () => { await worker.stop(); store.close(); await rm(directory, { recursive: true, force: true }); });
   return { store, memory, model, worker, session, records };
 }
 const tiles = (segments: Segment[], origin: number) => segments.every((segment, i) => segment.from === (i ? segments[i - 1]!.through + 1 : origin));
@@ -119,7 +118,7 @@ test('replies carry ready segments as summary, mark failed ranges and leave out 
   try {
     for (let i = 1; i <= 4; i++) app.ctx.intake.receive(event(`旧话题${i}`, i));
     const memory = app.ctx.memory as ChatMemory, session = app.ctx.store.records({ limit: 1 })[0]!.session;
-    const add = (id: string, from: number, through: number, state: 'ready' | 'failed', body: string) => memory.repository.segments.add({ id, session, level: 0, from, through,
+    const add = (id: string, from: number, through: number, state: 'ready' | 'failed', body: string) => app.ctx.conversation.segments.add({ id, session, level: 0, from, through,
       fromTime: Date.now(), throughTime: Date.now(), body, tokens: 3, state, attempts: 0, retryAt: null, error: null, model: 'm' });
     add('00000000-0000-4000-8000-000000000001', 1, 2, 'ready', '大家在聊周末去爬山。');
     add('00000000-0000-4000-8000-000000000002', 3, 4, 'failed', '');
@@ -145,4 +144,40 @@ test('saved memory settings from before the rewrite still load, without the remo
   const store = await ConfigurationStore.load(configPath, () => {}, () => false, {});
   assert.equal(store.config.memory?.recallTokens, memoryDefaults.recallTokens);
   assert.equal((store.config.memory as unknown as Record<string, unknown>).contextChars, undefined);
+});
+
+test('Compact runs without the memory plugin, sees cached originals and does not delay a direct request', async t => {
+  const cfg = config(), adapter = new FakeAdapter(), model = new FakeModel();
+  cfg.plugins!.entries.push({ id: 'xiaolang-memory', module: './xiaolang-memory/index.mjs', enabled: false });
+  const started = deferred(), release = deferred();
+  const background = new FakeModel(async () => {
+    started.resolve();
+    await release.promise;
+    return { role: 'assistant', content: '群友在对比图片中的两款显示器（#1）。' };
+  });
+  const app = await createApp(cfg, { adapter, model, memoryModel: background,
+    imageFetch: async () => new Response('test-image', { headers: { 'Content-Type': 'image/png' } }) });
+  t.after(async () => { release.resolve(); await app.stop(); });
+  assert.equal(app.ctx.get('memory'), undefined);
+  const image = event('截图', 1);
+  image.segments.push({ type: 'image', url: 'https://example.qpic.cn/screen.png' });
+  const source = app.ctx.store.admit(normalize(image, adapter, [])!)!;
+  await app.ctx.conversation.images.observe(source);
+  for (let i = 2; i <= 28; i++) app.ctx.store.admit(normalize(event('显示器价格讨论'.repeat(200), i), adapter, [])!)!;
+  const compact = app.ctx.conversation.summaries.poke();
+  await Promise.race([started.promise, compact]);
+  assert.ok(background.requests.length);
+  assert.equal(background.requests[0]?.at(-1)?.images?.length, 1);
+  assert.match(background.requests[0]?.at(-1)?.content ?? '', /img_1_1/);
+  adapter.receive!(event('小狼，还在吗', 29));
+  await app.ctx.chat.idle();
+  assert.equal(adapter.sent.length, 1);
+  assert.equal(app.ctx.conversation.segments.watermark(source.session), 0);
+  release.resolve();
+  await compact;
+  assert.ok(app.ctx.conversation.segments.watermark(source.session) > 0);
+  adapter.receive!(event('小狼，我们刚才聊了什么', 30));
+  await app.ctx.chat.idle();
+  assert.match(JSON.stringify(model.requests.at(-1)), /两款显示器/);
+  assert.doesNotMatch(JSON.stringify(model.requests.at(-1)), /img_1_1/);
 });

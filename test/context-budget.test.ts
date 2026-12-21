@@ -56,7 +56,7 @@ test('stable rules and history precede changing recall and runtime data without 
   try {
     app.ctx.intake.receive(event('小狼，我喜欢蓝莓', 1)); await app.ctx.chat.idle();
     const message = app.ctx.store.record(1)!.message;
-    await app.ctx.memory.mutate({ action: 'remember', value: { content: '用户喜欢蓝莓。', kind: 'profile', people: [message.sender], sources: [1], importance: 3 } });
+    await app.ctx.memory.mutate({ action: 'remember', value: { content: '## 关系印象\n用户喜欢蓝莓。', kind: 'people', key: message.sender, sources: [1] } });
     app.ctx.intake.receive(event('小狼，蓝莓怎么样', 2)); await app.ctx.chat.idle();
     const first = model.requests[0]!, second = model.requests[1]!;
     assert.equal(first[0]!.content, second[0]!.content, 'changing seq, time and recalled memory must not change the system prefix');

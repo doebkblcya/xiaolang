@@ -10,7 +10,7 @@
   <strong>A companion who chats, remembers, and knows when to join in.</strong>
 </p>
 <p align="center">
-  <img src="assets/readme/feature-badges.en.svg" alt="Cordis plugins · Hybrid memory · Self-learning · Proactive conversation" width="658">
+  <img src="assets/readme/feature-badges.en.svg" alt="Cordis plugins · Memory Wiki · Custom voice · Proactive conversation" width="658">
 </p>
 
 <p align="center">
@@ -21,7 +21,7 @@
 
 Xiaolang is a calico cat girl with a cool demeanor and a stubborn streak—and a self-hosted conversational companion whose capabilities you can mix and match.
 
-She follows the flow of a conversation, remembers people and moments worth keeping, and learns more natural ways to express herself from real exchanges. While listening, she can also decide when a topic is worth joining.
+She follows the flow of a conversation, remembers people and moments worth keeping, and speaks in the style you choose. While listening, she can also decide when a topic is worth joining.
 
 <a name="features"></a>
 
@@ -31,11 +31,11 @@ She follows the flow of a conversation, remembers people and moments worth keepi
   <tr>
     <td width="50%" valign="top">
       <h3>🧠 Remember what matters</h3>
-      <p>Connect conversations through recent messages, summaries, and long-term memory. Find relevant people and events with keyword and vector search.</p>
+      <p>Connect conversations through recent messages, summaries, and long-term memory. Look up people, relationships and events in a separate Markdown wiki for each conversation.</p>
     </td>
     <td width="50%" valign="top">
-      <h3>🌱 Learn to express herself</h3>
-      <p>Learn tone and timing from real conversations. Her core persona stays stable and remains yours to edit.</p>
+      <h3>🌱 Shape her voice</h3>
+      <p>Edit her persona and style in two Markdown files. Preview or restore them in the panel. Changes take effect on the next turn.</p>
     </td>
   </tr>
   <tr>
@@ -54,10 +54,10 @@ She follows the flow of a conversation, remembers people and moments worth keepi
 
 ## 🧩 Build your Xiaolang with plugins
 
-**Built with TypeScript and Cordis.** Adapters, models, memory, learning, tools, and the panel work together as plugins. Cordis manages their services, dependencies, and lifecycles.
+**Built with TypeScript and Cordis.** Adapters, models, memory, persona, tools, and the panel work together as plugins. Cordis manages their services, dependencies, and lifecycles.
 
 <p align="center">
-  <img src="assets/readme/plugin-architecture.en.svg" alt="Xiaolang connects replaceable adapters and models with memory, learning, tools, and the panel through Cordis" width="100%">
+  <img src="assets/readme/plugin-architecture.en.svg" alt="Xiaolang connects replaceable adapters and models with memory, persona, tools, and the panel through Cordis" width="100%">
 </p>
 
 - **Swap adapters**: choose your chat platform and reuse the conversation and message processing services.
@@ -164,7 +164,7 @@ Then open the same address in your local browser. Once the bot connects, send a 
 
 </details>
 
-After deployment, set her persona in the panel and enable proactive conversation, chat, and memory as needed. The default memory plugin uses Alibaba Cloud Model Studio (Bailian) to generate retrieval embeddings and requires its API key. Keyword retrieval remains available when the vector service is unavailable.
+After deployment, set her persona in the panel and enable proactive conversation, chat, and memory as needed. Enable the Wiki to let Xiaolang maintain Markdown pages. Inspect sources and restore revisions in the panel. No embedding service is needed.
 
 ---
 

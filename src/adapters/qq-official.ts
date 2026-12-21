@@ -31,7 +31,7 @@ export class QQOfficialAdapter implements Adapter {
   private statusRead = new Map<string, number>();
   private statusUnavailable = 0;
   private statusLastRead = 0;
-  private streamRemaining = new Map<string, { remaining: number; length: number }>();
+
   dispose() { this.relationships.close(); }
   replyLimits(message: Message) { return { parts: message.group ? 5 : 4, ageMs: 300000 }; }
   async conversationStatus(target: PushTarget): Promise<Record<string, unknown>> {
@@ -89,7 +89,7 @@ export class QQOfficialAdapter implements Adapter {
     this.account = config.appId;
     this.relationships = new QQRelationships(this.account, database);
     this.platform = config.environment === 'sandbox' ? 'qq-official-sandbox' : 'qq-official';
-    this.capabilities = { groupMessages: config.groupMessages, maxTextChars: 1500, maxReplyParts: 5, nativeStreaming: true };
+    this.capabilities = { groupMessages: config.groupMessages, maxTextChars: 1500, maxReplyParts: 5 };
     this.client = factory({
       appId: config.appId, appSecret: secret, transport: config.transport, markdownSupport: false,
       baseUrl: config.environment === 'sandbox' ? 'https://sandbox.api.sgroup.qq.com' : 'https://api.bot.qq.com',
@@ -186,35 +186,6 @@ export class QQOfficialAdapter implements Adapter {
     await this.running;
     this.running = undefined;
   }
-  async streamReply(message: Message, text: string, index: number, done: boolean, streamId: string | undefined, signal: AbortSignal): Promise<SendReceipt> {
-    check(signal);
-    if (!this.ready) throw new Failure('qq_not_ready');
-    if (message.platform !== this.platform || message.account !== this.account) throw new Failure('adapter_target_mismatch');
-    if (message.group) throw new Failure('qq_stream_private_only');
-    const previous = streamId ? this.streamRemaining.get(streamId) : undefined;
-    if (previous && Array.from(text).length - previous.length > previous.remaining) throw new Failure('qq_stream_length_limit');
-    if (Date.now() - message.time > 300_000 || message.time > Date.now() + 60_000) throw new Failure('qq_reply_expired');
-    try {
-      const response = await abortable(this.client.messageApi.sendC2CStreamMessage(this.client.getCredentials(), message.sender, {
-        input_mode: 'replace', input_state: done ? 10 : 1, content_type: 'markdown', content_raw: text,
-        msg_id: message.id, msg_seq: 1, index, ...(streamId ? { stream_msg_id: streamId } : {}),
-      }), signal);
-      const receipt = this.receipt(response);
-      // QQ documents remain_msg_len as remaining characters, but in production it returns 0 right after a one-character
-      // first chunk and still accepts the rest. Treat 0 as "not reported" so only a positive budget is enforced locally.
-      if (receipt.remaining) this.streamRemaining.set(receipt.id, { remaining: receipt.remaining, length: Array.from(text).length });
-      else this.streamRemaining.delete(receipt.id);
-      if (done) this.streamRemaining.delete(receipt.id);
-      if (this.streamRemaining.size > 500) this.streamRemaining.delete(this.streamRemaining.keys().next().value!);
-      return receipt;
-    } catch (error) {
-      if (error instanceof Failure && error.unknownOutcome) throw error;
-      const diagnostic = this.diagnostic(error, message);
-      if (error instanceof ApiError && (diagnostic.business !== undefined || error.httpStatus >= 400 && error.httpStatus < 500 && ![408, 409].includes(error.httpStatus))) throw new Failure(diagnostic.business === undefined ? 'qq_stream_api_rejected' : `qq_api_${diagnostic.business}`);
-      throw new Failure(signal.aborted ? 'qq_send_cancelled' : 'qq_send_unknown', true);
-    }
-  }
-
   async reply(message: Message, text: string, part: number, signal: AbortSignal): Promise<SendReceipt> {
     check(signal);
     if (!this.ready) throw new Failure('qq_not_ready');

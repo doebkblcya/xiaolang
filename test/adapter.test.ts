@@ -30,11 +30,7 @@ class MockQQ extends EventEmitter {
   start(): Promise<void> { queueMicrotask(() => this.emit('ready')); return this.run.promise; }
   stop(): void { this.stopped++; this.run.resolve(); }
   getCredentials() { return { appId: '123456789', clientSecret: 'fake' }; }
-  messageApi = { sendC2CStreamMessage: async (_credentials: unknown, target: string, body: Record<string, unknown>) => {
-    this.sent.push({ scope: 'stream', target, body });
-    if (this.failure) throw this.failure;
-    return { id: 'bubble', timestamp: Date.now() };
-  }, sendRaw: async (scope: string, target: string, _credentials: unknown, body: Record<string, unknown>) => {
+  messageApi = { sendRaw: async (scope: string, target: string, _credentials: unknown, body: Record<string, unknown>) => {
     this.sent.push({ scope, target, body });
     if (this.sendGate) await this.sendGate;
     if (this.failure) throw this.failure;
@@ -199,35 +195,6 @@ test('QQ disconnect blocks sends until resume; stopping detaches listeners and s
   assert.equal(silent.stopped, 1);
 });
 
-
-test('QQ private native stream uses one sequence and reuses the first bubble ID', async t => {
-  const client = new MockQQ(), qq = adapter(client); await qq.start(() => {}); t.after(() => qq.stop());
-  const input = message(qq);
-  await qq.streamReply(input, 'hello', 0, false, undefined, new AbortController().signal);
-  await qq.streamReply(input, 'hello world', 1, true, 'bubble', new AbortController().signal);
-  assert.deepEqual(client.sent.map(item => item.body), [
-    { input_mode: 'replace', input_state: 1, content_type: 'markdown', content_raw: 'hello', msg_id: input.id, msg_seq: 1, index: 0 },
-    { input_mode: 'replace', input_state: 10, content_type: 'markdown', content_raw: 'hello world', msg_id: input.id, msg_seq: 1, index: 1, stream_msg_id: 'bubble' },
-  ]);
-  await assert.rejects(qq.streamReply({ ...input, group: 'group' }, 'text', 0, false, undefined, new AbortController().signal), { code: 'qq_stream_private_only' });
-});
-
-test('QQ stream treats remain_msg_len 0 as unreported but still enforces a positive remaining budget', async t => {
-  const client = new MockQQ(), qq = adapter(client); await qq.start(() => {}); t.after(() => qq.stop());
-  const input = message(qq), signal = new AbortController().signal;
-  let remaining = 0;
-  client.messageApi.sendC2CStreamMessage = async (_credentials: unknown, target: string, body: Record<string, unknown>) => {
-    client.sent.push({ scope: 'stream', target, body });
-    return { id: 'bubble', timestamp: Date.now(), remain_msg_len: remaining };
-  };
-  // Production: a one-character first chunk came back with remain_msg_len 0, and the final text was then blocked locally.
-  await qq.streamReply(input, '在', 0, false, undefined, signal);
-  await qq.streamReply(input, '在呢，干嘛。', 1, true, 'bubble', signal);
-  assert.equal(client.sent.length, 2);
-  remaining = 3;
-  await qq.streamReply(input, '一', 0, false, undefined, signal);
-  await assert.rejects(qq.streamReply(input, '一二三四五六', 1, true, 'bubble', signal), { code: 'qq_stream_length_limit' });
-});
 
 test('scheduled QQ push uses the active message body, validates its real target and distinguishes rejection from uncertainty', async t => {
   const client = new MockQQ(), transport = adapter(client), signal = new AbortController().signal;

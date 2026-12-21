@@ -6,7 +6,7 @@ export interface ProactiveSettings {
   activeSeconds: number;
   idleSeconds: number;
   idleMessages: number;
-  historyMessages: number;
+  historyMessages?: number;
   maxRepliesPerMinute: number;
   thinking?: ThinkingLevel;
 }
@@ -14,7 +14,7 @@ export const proactiveDefaults: ProactiveSettings = {
   enabled: false, excludedGroupIds: [], activeSeconds: 60, idleSeconds: 60,
   idleMessages: 20, historyMessages: 30, maxRepliesPerMinute: 6, thinking: 'off',
 };
-const optional = new Set(['thinking']);
+const optional = new Set(['thinking', 'historyMessages']);
 export const proactiveSchema = {
   type: 'object', additionalProperties: false, required: Object.keys(proactiveDefaults).filter(key => !optional.has(key)), properties: {
     enabled: { type: 'boolean' },
