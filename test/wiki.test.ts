@@ -181,3 +181,42 @@ test('journal replays an interrupted Markdown replacement exactly once and prote
   await assert.rejects(invoke(1, 'wiki_write', { ...edit, kind: '../persona', version: 1 }));
   await assert.rejects(invoke(1, 'wiki_write', { ...edit, path: '../AGENTS.md' }));
 });
+
+test('maintenance sees pages citing messages newer than its batch and may repair a failed write', async t => {
+  let step = 0;
+  const model = new FakeModel(async messages => {
+    if (++step === 1) {
+      assert.equal(JSON.parse(messages[1]!.content!).related[0]?.version, 1);
+      return response(call('wiki_write', edit), { ...call('finish'), id: 'early' });
+    }
+    assert.match(messages.at(-1)!.content!, /wiki_incomplete/);
+    return response({ ...call('wiki_write', { ...edit, version: 1, content: '# 小明\n合并' }), id: 'retry' }, call('finish'));
+  });
+  const { intake, memory, wiki, invoke } = await fixture(t, model);
+  memory.settings.batchSize = 1;
+  intake.receive(event('旧消息', 1)); intake.receive(event('记住我', 2));
+  await invoke(2, 'wiki_write', { ...edit, sources: [2] });
+  await memory.process();
+  assert.equal(memory.status().extractionError, null);
+  assert.ok(wiki.state().cursor >= 1);
+  assert.match(wiki.all()[0]!.content, /合并/);
+});
+test('a damaged page blocks Wiki edits but neither startup nor chat', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'xl-wiki-damaged-')), cfg = config();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cfg.database = join(root, 'chat.sqlite'); cfg.memory = { ...memoryDefaults, enabled: true };
+  const adapter = new FakeAdapter(), start = () => createApp(cfg, { adapter, model: new FakeModel(), memoryModel: new FakeModel(async () => response(call('finish'))) });
+  const app = await start();
+  app.ctx.intake.receive(event('小狼')); await app.ctx.chat.idle();
+  const { store, tools } = app.ctx;
+  await tools.execute(call('wiki_write', edit), store.record(1)!.message, new AbortController().signal);
+  const page = (app.ctx.memory as ChatMemory).wiki.all()[0]!;
+  await app.stop();
+  rmSync(join(root, 'wiki', 'people', page.id + '.md'));
+  const next = await start();
+  try {
+    next.ctx.intake.receive(event('小狼', 2)); await next.ctx.chat.idle();
+    assert.equal(adapter.sent.length, 2);
+    assert.throws(() => (next.ctx.memory as ChatMemory).list(''), { code: 'memory_conflict' });
+  } finally { await next.stop(); }
+});

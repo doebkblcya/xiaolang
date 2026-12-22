@@ -150,6 +150,8 @@ test('history remains searchable without the memory plugin, within the run and s
   const result = await search({ direction: 'out', fromTime: message.time, before: 9999 }) as { matches: { user: string; text: string }[] };
   assert.equal(result.matches[0]?.user, adapter.account);
   assert.equal(result.matches[0]?.text, '收到。');
+  const seconds = Math.floor(message.time / 1000);
+  assert.deepEqual(await search({ direction: 'out', fromTime: seconds, toTime: seconds + 60 }), result);
 });
 
 test('overheard admin messages cannot grant write access to the observing agent', async t => {

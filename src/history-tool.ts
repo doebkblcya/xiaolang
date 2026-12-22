@@ -2,6 +2,9 @@ import type { Context } from 'cordis';
 import type { ChatRecord, Tool } from './contracts.js';
 import { imageSegments } from './messages.js';
 
+/** Models often pass Unix seconds; as milliseconds they would silently match nothing. */
+const milliseconds = (value: unknown) => value === undefined ? undefined : Number(value) < 1e11 ? Number(value) * 1000 : Number(value);
+
 /** Browsing raw messages belongs to the session, including when long-term memory is disabled. */
 export function historyTool(ctx: Context): Tool {
   return {
@@ -30,7 +33,7 @@ export function historyTool(ctx: Context): Tool {
       if (args.query || args.sender || args.direction || args.fromTime !== undefined || args.toTime !== undefined) {
         const terms = String(args.query ?? '').split(/\s+/).filter(Boolean).slice(0, 5);
         const seqs = store.searchText?.(session, terms, before, 9, args.sender as string | undefined, {
-          direction: args.direction as 'in' | 'out' | undefined, fromTime: args.fromTime as number | undefined, toTime: args.toTime as number | undefined,
+          direction: args.direction as 'in' | 'out' | undefined, fromTime: milliseconds(args.fromTime), toTime: milliseconds(args.toTime),
         }) ?? [];
         const matches = seqs.slice(0, 8).filter(visible).flatMap(seq => {
           const row = store.record(seq);

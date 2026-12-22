@@ -3,7 +3,7 @@ import { ReplyLimit } from './output.js';
 import { withUsage } from './usage.js';
 import type { Context, Plugin } from 'cordis';
 import type { Config } from './config.js';
-import type { Message, ModelMessage, Observation, ToolSchema, Turn } from './contracts.js';
+import type { Message, ModelMessage, ModelOptions, Observation, ToolSchema, Turn } from './contracts.js';
 import { elapsed, log, messageLog, object, VisualToolResult } from './contracts.js';
 import { code, Failure } from './errors.js';
 import { render } from './messages.js';
@@ -145,10 +145,12 @@ async function participate(ctx: Context, config: Config, turns: Turn[], through:
       const started = performance.now(), details = { model: config.model.name, step, imageCount: current.images?.length ?? 0 };
       log(ctx, 'model_started', id, 'model', details);
       const effort = inspecting ? config.model.imageInspectThinking : undefined;
+      // Plain text on the last step would be discarded and fail the whole turn, so force an action.
+      const options: ModelOptions | undefined = step === config.limits.steps ? { thinking: false, toolChoice: 'required' }
+        : effort === undefined ? undefined : { thinking: effort !== 'off', ...(effort === 'off' ? {} : { reasoningEffort: effort }) };
       try {
         const result = await withUsage(ctx.get('usage'), inspecting ? 'image_inspect' : observing ? 'proactive' : 'chat', { turn: id, step, scope },
-          () => ctx.model.complete(input, available, signal, effort === undefined ? undefined :
-            { thinking: effort !== 'off', ...(effort === 'off' ? {} : { reasoningEffort: effort }) }));
+          () => ctx.model.complete(input, available, signal, options));
         log(ctx, 'model_completed', id, 'model', { ...details, durationMs: elapsed(started), toolCalls: result.tool_calls?.length ?? 0 });
         return result;
       } catch (error) {

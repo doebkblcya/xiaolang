@@ -145,9 +145,12 @@ export class Wiki {
         AND NOT EXISTS(SELECT 1 FROM memory_suppressed WHERE seq=j.value)
         AND NOT EXISTS(SELECT 1 FROM memory_forgotten WHERE content=m.content)`).run(cursor);
     });
-    const root = rootOf(db);
-    if (root && read(join(root, 'AGENTS.md')) === undefined) writeFileSync(join(root, 'AGENTS.md'), rules, { mode: 0o600, flag: 'wx' });
-    this.sync(true);
+    // Chat reads pages from SQLite. A damaged file must not stop startup; every later sync reports it again.
+    try {
+      const root = rootOf(db);
+      if (root && read(join(root, 'AGENTS.md')) === undefined) writeFileSync(join(root, 'AGENTS.md'), rules, { mode: 0o600, flag: 'wx' });
+      this.sync(true);
+    } catch { /* reported by the next maintenance or panel request */ }
   }
   rules() {
     const root = rootOf(this.db);

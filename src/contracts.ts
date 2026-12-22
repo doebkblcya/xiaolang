@@ -70,8 +70,9 @@ export interface ModelOptions {
   thinking?: boolean; reasoningEffort?: 'low' | 'high' | 'max'; maxOutputTokens?: number; timeoutMs?: number; retries?: number; temperature?: number; stop?: string[];
   /** Non-streaming only: return this many (1–20) alternatives for the first output token. Keep the default temperature; 0 collapses them. */
   logprobs?: number;
-  /** `none` keeps the tool schemas but forbids calling them, so the model must answer with what it has. */
-  toolChoice?: 'none';
+  /** `none` keeps the tool schemas but forbids calling them, so the model must answer with what it has.
+   * `required` forces a call and, on DeepSeek, needs thinking off. */
+  toolChoice?: 'none' | 'required';
 }
 export interface Adapter {
   platform: string;

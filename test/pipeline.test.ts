@@ -145,6 +145,8 @@ test('the last step keeps reply available, so a turn that keeps searching still 
   await app.ctx.chat.idle();
   assert.equal(model.requests.length, 3);
   assert.deepEqual(adapter.sent.map(row => row.text), ['没找到原文。']);
+  assert.deepEqual(model.options.map(options => options?.toolChoice), [undefined, undefined, 'required']);
+  assert.equal(model.options[2]?.thinking, false);
 });
 
 test('unknown side-effect result ends the turn before the model can request a repeat', async t => {
