@@ -889,7 +889,6 @@ function syncPersonaPrompt() {
   personaPromptDirty = !!personaPromptData && ['anchor', 'replyStyle'].some(name => personaPromptForm.elements.namedItem(name).value !== personaPromptData[name]);
   $('persona-prompt-save').disabled = personaPromptBusy || !personaPromptDirty;
   $('persona-prompt-reset').disabled = personaPromptBusy;
-  $('persona-suggest').disabled = personaPromptBusy || !personaPromptData?.suggestion;
   $('persona-prompt-fields').disabled = personaPromptBusy || !personaPromptData;
 }
 async function loadPersonaPrompt(action = 'read') {
@@ -910,12 +909,6 @@ personaPromptForm.addEventListener('input', () => { syncPersonaPrompt(); persona
 personaPromptForm.addEventListener('submit', event => { event.preventDefault(); if (personaPromptDirty) loadPersonaPrompt('save'); });
 $('persona-prompt-reset').addEventListener('click', () => {
   if (!personaPromptDirty || confirm('放弃未保存的修改并重新读取文件？')) loadPersonaPrompt('reload');
-});
-$('persona-suggest').addEventListener('click', () => {
-  if (personaPromptDirty && !confirm('用建议稿替换当前未保存的修改？')) return;
-  for (const name of ['anchor', 'replyStyle']) formValue(personaPromptForm, name, personaPromptData.suggestion[name]);
-  syncPersonaPrompt();
-  personaNote.textContent = personaPromptDirty ? '已载入建议稿，保存后生效。' : '当前内容与建议稿一致。';
 });
 
 const exportForm = $('export-form');

@@ -7,7 +7,7 @@ import type { Persona } from './contracts.js';
 import { object } from './contracts.js';
 import { Failure } from './errors.js';
 import { textTokens } from './context-budget.js';
-import { personaDefaults, personaSettings, personaProperties } from './persona-config.js';
+import { personaSettings, personaProperties } from './persona-config.js';
 import type { PersonaConfig } from './persona-config.js';
 
 const names = { anchor: 'persona.md', replyStyle: 'style.md' } as const;
@@ -88,7 +88,7 @@ export class PersonaDocuments implements Persona {
   }
   documents() {
     this.refresh();
-    return { ...this.active, revision: revision(this.active), preview: personaInstructions(this.active), suggestion: { ...personaDefaults } };
+    return { ...this.active, revision: revision(this.active), preview: personaInstructions(this.active) };
   }
   save(input: unknown) {
     const raw = object(input);

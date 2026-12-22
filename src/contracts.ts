@@ -143,7 +143,7 @@ export interface Reminders {
 export interface Persona {
   prompt(message: Message): string;
   snapshot?(): { instructions: string; revision: string };
-  documents(): { anchor: string; replyStyle: string; revision: string; preview: string; suggestion: { anchor: string; replyStyle: string } };
+  documents(): { anchor: string; replyStyle: string; revision: string; preview: string };
   save(input: unknown): ReturnType<Persona['documents']>;
 }
 export interface PreparedMemory {

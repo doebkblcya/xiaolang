@@ -31,7 +31,6 @@ test('initialization uses the effective owner configuration and preserves existi
   const model = new FakeModel(), adapter = new FakeAdapter();
   const app = await createApp(cfg, { model, adapter }); t.after(() => app.stop());
   const persona = app.ctx.persona, original = persona.documents();
-  assert.deepEqual(original.suggestion, personaDefaults);
   assert.equal(original.anchor, '面板人设'); assert.equal(original.replyStyle, '手写风格');
   adapter.receive!(event('小狼', 1)); await app.ctx.chat.idle();
   assert.ok(model.requests[0]![0]!.content!.startsWith(original.preview));
