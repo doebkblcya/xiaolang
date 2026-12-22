@@ -220,3 +220,31 @@ test('a damaged page blocks Wiki edits but neither startup nor chat', async t =>
     assert.throws(() => (next.ctx.memory as ChatMemory).list(''), { code: 'memory_conflict' });
   } finally { await next.stop(); }
 });
+
+test('pages removed with a deleted or forgotten source are rebuilt from the remaining evidence only', async t => {
+  let seen: number[] = [];
+  const model = new FakeModel(async messages => {
+    const input = JSON.parse(messages[1]!.content!);
+    if (input.review) seen.push(...input.messages.map((row: { seq: number }) => row.seq));
+    return response(call('finish'));
+  });
+  const { intake, wiki, invoke, store, memory } = await fixture(t, model);
+  for (const [seq, user] of [[1, 200], [2, 200], [3, 201], [4, 202], [5, 200]] as const) intake.receive(event('消息' + seq, seq, 100, user));
+  await memory.process();
+  const group = { kind: 'groups', key: '100', sources: [1, 2, 3, 4], version: 0, content: '# 群', reason: '整理' };
+  await invoke(5, 'wiki_write', group);
+  await invoke(5, 'wiki_write', { ...edit, sources: [1] });
+  store.deleteData({ kind: 'message', id: store.conversations().items[0]!.id, seq: 4 });
+  assert.equal(wiki.all().length, 1);
+  await memory.process();
+  assert.deepEqual(seen, [1, 2, 3]);
+  assert.equal(wiki.state().pending, 0);
+  // Forgetting user 200 hides seq 1 and keeps their other message, seq 2, out of the group rebuild.
+  seen = [];
+  await invoke(5, 'wiki_write', { ...group, sources: [1, 2, 3] });
+  const person = wiki.all().find(page => page.kind === 'people')!;
+  await invoke(5, 'wiki_forget', { id: person.id, version: 1 });
+  assert.equal(wiki.all().length, 0);
+  await memory.process();
+  assert.deepEqual(seen, [3]);
+});

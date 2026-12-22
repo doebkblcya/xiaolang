@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createApp } from '../src/app.js';
 import { proactiveDefaults } from '../src/trigger-config.js';
 import { config, deferred, event, FakeAdapter, FakeModel } from './fixtures.js';
-import type { Model, ModelMessage, ToolCall } from '../src/contracts.js';
+import type { Model, ModelMessage, ModelOptions, ToolCall } from '../src/contracts.js';
 import { SqliteStore } from '../src/store.js';
 
 function settings() {
@@ -97,6 +97,21 @@ test('a direct summons waits for the active observation and cannot enter its his
   assert.doesNotMatch(seen[1]!, /新的要求/);
   assert.match(seen[2]!, /新的要求/);
   assert.deepEqual(adapter.sent.map(item => item.text), ['先说完', '收到']);
+});
+
+test('a plain-text draft stays unsent, returns to the model and forces the next step to act', async t => {
+  const options: (ModelOptions | undefined)[] = [];
+  const model: Model = { async complete(messages, _tools, _signal, option) {
+    if (options.push(option) === 1) return { role: 'assistant', content: '草稿', reasoning_content: '想法' };
+    assert.deepEqual(messages.at(-2), { role: 'assistant', content: '草稿', reasoning_content: '想法' });
+    return { role: 'assistant', content: null, tool_calls: [say(1, ['发出'])] };
+  } };
+  const adapter = new FakeAdapter(), app = await createApp(config(), { model, adapter }); t.after(() => app.stop());
+  adapter.receive!(event('小狼', 1));
+  await app.ctx.chat.idle();
+  assert.deepEqual(adapter.sent.map(item => item.text), ['发出']);
+  assert.equal(options[0], undefined);
+  assert.deepEqual(options[1], { thinking: false, toolChoice: 'required' });
 });
 
 test('a direct request refuses silent completion and reserves the last step for reply', async t => {

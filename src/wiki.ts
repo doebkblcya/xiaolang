@@ -95,13 +95,15 @@ export function flushWiki(db: DatabaseSync, rebuild = false) {
   db.exec('UPDATE wiki_pages SET dirty=0 WHERE dirty=1; DELETE FROM wiki_removed');
 }
 export function eraseWiki(db: DatabaseSync, seqs: Set<number>, request?: { id: string; version?: number }) {
-  const hidden = new Set<number>(), affected = new Set<string>();
+  const hidden = new Set<number>(), affected = new Set<string>(), rebuild = new Set<number>();
+  let forgotten: Page | undefined;
   if (!request && !seqs.size) return affected;
   if (request) {
     const current = db.prepare('SELECT payload FROM wiki_pages WHERE id=?').get(request.id);
     if (!current) throw new Failure('memory_not_found');
     const page: Page = JSON.parse(String(current.payload));
     if (page.version !== request.version) throw new Failure('memory_conflict');
+    forgotten = page;
     for (const seq of page.sources) {
       db.prepare('INSERT OR IGNORE INTO memory_suppressed VALUES(?)').run(seq);
       hidden.add(seq);
@@ -114,12 +116,18 @@ export function eraseWiki(db: DatabaseSync, seqs: Set<number>, request?: { id: s
   for (const page of pages(db)) {
     if (!page.sources.some(seq => seqs.has(seq) || hidden.has(seq))) continue;
     affected.add(page.id);
+    for (const seq of page.sources) rebuild.add(seq);
     db.prepare('INSERT OR IGNORE INTO wiki_removed VALUES(?,?)').run(page.id, page.kind);
     db.prepare('DELETE FROM wiki_pages WHERE id=?').run(page.id);
     db.prepare('DELETE FROM wiki_versions WHERE id=?').run(page.id);
   }
   if (seqs.size || hidden.size) {
     db.exec("UPDATE wiki_state SET epoch=epoch+1; DELETE FROM tools WHERE name IN ('search_memory','manage_memory','read_memory_history')");
+    // Removed pages are written again from their remaining evidence. A forgotten person's own messages stay out,
+    // otherwise the rebuild could bring that person's page back.
+    for (const seq of rebuild) db.prepare(`INSERT OR IGNORE INTO wiki_review SELECT seq FROM messages m WHERE seq=? AND direction='in'
+      AND NOT EXISTS(SELECT 1 FROM memory_suppressed s WHERE s.seq=m.seq) AND NOT (session=? AND json_extract(payload,'$.sender')=?)`)
+      .run(seq, forgotten?.session ?? '', forgotten?.kind === 'people' ? forgotten.key : '');
     for (const seq of [...seqs, ...hidden]) db.prepare('DELETE FROM wiki_review WHERE seq=?').run(seq);
   }
   return affected;

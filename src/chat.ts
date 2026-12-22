@@ -140,13 +140,13 @@ async function participate(ctx: Context, config: Config, turns: Turn[], through:
   const offsets = new Map<number, number>();
   const scope = turn.message.group ? 'group' : 'private';
   await runAgent({ messages, tools, terminal, signal, steps: config.limits.steps,
-    async complete(input, available, step) {
+    async complete(input, available, step, force) {
       if (measure(input) + measure(available) > budget) throw new Failure('context_budget');
       const started = performance.now(), details = { model: config.model.name, step, imageCount: current.images?.length ?? 0 };
       log(ctx, 'model_started', id, 'model', details);
       const effort = inspecting ? config.model.imageInspectThinking : undefined;
-      // Plain text on the last step would be discarded and fail the whole turn, so force an action.
-      const options: ModelOptions | undefined = step === config.limits.steps ? { thinking: false, toolChoice: 'required' }
+      // Plain text is never sent. After one such response, or on the last step, force an action.
+      const options: ModelOptions | undefined = force ? { thinking: false, toolChoice: 'required' }
         : effort === undefined ? undefined : { thinking: effort !== 'off', ...(effort === 'off' ? {} : { reasoningEffort: effort }) };
       try {
         const result = await withUsage(ctx.get('usage'), inspecting ? 'image_inspect' : observing ? 'proactive' : 'chat', { turn: id, step, scope },

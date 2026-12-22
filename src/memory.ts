@@ -262,6 +262,7 @@ export const memoryPlugin: Plugin.Object<{ config: Config; model?: Model }> = {
     ctx.provide('memory', memory);
     const disposers = memory.registerTools();
     ctx.on('xiaolang/observed', () => memory.schedule());
+    ctx.on('xiaolang/data-deleted', () => memory.schedule());
     ctx.effect(() => async () => { disposers.forEach(dispose => dispose()); await memory.stop(); });
   },
 };
