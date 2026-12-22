@@ -21,7 +21,6 @@ export function personaInstructions(pair: PersonaConfig) {
 export class PersonaDocuments implements Persona {
   private directory?: string;
   private active: PersonaConfig;
-  private previous?: PersonaConfig;
   constructor(private config: Config) {
     this.active = personaSettings(config);
     if (config.database !== ':memory:') {
@@ -35,10 +34,6 @@ export class PersonaDocuments implements Persona {
         if (!existsSync(path)) writeFileSync(path, this.active[key], { flag: 'wx', mode: 0o600 });
       }
       this.active = this.read();
-      if (existsSync(this.path('.previous.json'))) {
-        // A previous version can exceed a newly reduced context limit. Do not block a valid active version.
-        try { this.previous = this.readBackup('.previous.json'); } catch { /* leave the backup untouched */ }
-      }
     }
     this.validate(this.active);
   }
@@ -93,16 +88,14 @@ export class PersonaDocuments implements Persona {
   }
   documents() {
     this.refresh();
-    return { ...this.active, revision: revision(this.active), preview: personaInstructions(this.active), canRestore: !!this.previous, suggestion: { ...personaDefaults } };
+    return { ...this.active, revision: revision(this.active), preview: personaInstructions(this.active), suggestion: { ...personaDefaults } };
   }
   save(input: unknown) {
     const raw = object(input);
-    if (!raw || typeof raw.revision !== 'string' || Object.keys(raw).some(k => !['revision', 'anchor', 'replyStyle', 'restore'].includes(k))) throw new Failure('invalid_persona_request');
+    if (!raw || typeof raw.revision !== 'string' || Object.keys(raw).some(k => !['revision', 'anchor', 'replyStyle'].includes(k))) throw new Failure('invalid_persona_request');
     this.refresh();
-    if ('restore' in raw && (raw.restore !== true || Object.keys(raw).length !== 2)) throw new Failure('invalid_persona_request');
     if (raw.revision !== revision(this.active)) throw new Failure('persona_conflict');
-    const next = raw.restore === true ? this.previous : { anchor: raw.anchor as string, replyStyle: raw.replyStyle as string };
-    if (!next) throw new Failure('persona_not_found');
+    const next = { anchor: raw.anchor as string, replyStyle: raw.replyStyle as string };
     this.validate(next);
     if (revision(next) === raw.revision) return this.documents();
     if (this.directory) {
@@ -113,7 +106,6 @@ export class PersonaDocuments implements Persona {
         renameSync(this.path('.pending.json'), this.path('.previous.json'));
       } catch (error) { this.recover(); throw error; }
     }
-    this.previous = this.active;
     this.active = next;
     return this.documents();
   }

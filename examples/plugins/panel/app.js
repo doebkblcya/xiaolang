@@ -322,7 +322,7 @@ const settingsErrors = {
   model_empty_response: '模型未返回有效内容。', model_invalid_json: '模型返回格式异常。', model_http_429: '模型请求过于频繁。', cancelled: '处理已中断。',
   data_busy: '小狼正在处理消息或发送提醒，请稍后再删。', message_not_found: '这条消息已经不存在，请刷新。', invalid_delete_request: '删除请求无效，请刷新后重试。',
   conversation_conflict: '会话备注已被修改，请关闭窗口重新编辑。', invalid_conversation_request: '备注最多 80 字，不能包含换行。', conversation_not_found: '会话已不存在，请刷新列表。',
-  invalid_persona_request: '两份文档都需要有效内容，请检查长度和格式。', persona_not_found: '暂无可恢复的版本。',
+  invalid_persona_request: '两份文档都需要有效内容，请检查长度和格式。',
   persona_exceeds_context: '人设与表达超出当前模型的上下文预算，请缩短内容。',
   persona_conflict: '文件已被修改，草稿已保留。请复制草稿后重新读取。', persona_unavailable: '人设插件未启用。', export_too_large: '导出超过 4 MiB，请缩短日期范围。',
   reminder_not_found: '这条提醒已不存在，请刷新列表。', invalid_reminder_request: '提醒参数不正确。', reminders_unavailable: '定时提醒服务暂时不可用。',
@@ -890,12 +890,11 @@ function syncPersonaPrompt() {
   $('persona-prompt-save').disabled = personaPromptBusy || !personaPromptDirty;
   $('persona-prompt-reset').disabled = personaPromptBusy;
   $('persona-suggest').disabled = personaPromptBusy || !personaPromptData?.suggestion;
-  $('persona-restore').disabled = personaPromptBusy || personaPromptDirty || !personaPromptData?.canRestore;
   $('persona-prompt-fields').disabled = personaPromptBusy || !personaPromptData;
 }
 async function loadPersonaPrompt(action = 'read') {
   if (personaPromptBusy || (action === 'read' && personaPromptDirty)) return;
-  const input = action === 'save' ? Object.fromEntries(new FormData(personaPromptForm)) : action === 'restore' ? { restore: true } : undefined;
+  const input = action === 'save' ? Object.fromEntries(new FormData(personaPromptForm)) : undefined;
   personaPromptBusy = true; syncPersonaPrompt();
   try {
     if (input && !settings) await loadSettings();
@@ -917,9 +916,6 @@ $('persona-suggest').addEventListener('click', () => {
   for (const name of ['anchor', 'replyStyle']) formValue(personaPromptForm, name, personaPromptData.suggestion[name]);
   syncPersonaPrompt();
   personaNote.textContent = personaPromptDirty ? '已载入建议稿，保存后生效。' : '当前内容与建议稿一致。';
-});
-$('persona-restore').addEventListener('click', () => {
-  if (confirm('恢复到上次保存前的两份文档？')) loadPersonaPrompt('restore');
 });
 
 const exportForm = $('export-form');

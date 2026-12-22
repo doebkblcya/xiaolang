@@ -45,7 +45,7 @@ test('initialization uses the effective owner configuration and preserves existi
   finally { db.close(); }
 });
 
-test('external changes invalidate stale drafts and an earlier panel version can be restored after restart', t => {
+test('external changes invalidate stale drafts and a saved pair survives restart', t => {
   const { cfg, folder } = fixture(t); cfg.persona = '自定义身份';
   const persona = new PersonaDocuments(cfg), initial = persona.documents();
   assert.equal(initial.anchor, cfg.persona);
@@ -57,10 +57,9 @@ test('external changes invalidate stale drafts and an earlier panel version can 
   const edited = persona.save({ ...personaDefaults, revision });
   const reboot = new PersonaDocuments(cfg);
   assert.equal(reboot.documents().preview, edited.preview);
-  const restored = reboot.save({ revision: edited.revision, restore: true });
-  assert.equal(restored.anchor, '自定义身份'); assert.equal(restored.replyStyle, '外部编辑');
+  assert.throws(() => reboot.save({ revision: edited.revision, restore: true }), /invalid_persona_request/);
   writeFileSync(join(folder, 'style.md'), '');
-  assert.equal(reboot.prompt(), restored.preview);
+  assert.equal(reboot.prompt(), edited.preview);
 });
 
 test('interrupted writes restore the whole previous pair before startup', t => {

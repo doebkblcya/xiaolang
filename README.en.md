@@ -35,7 +35,7 @@ She follows the flow of a conversation, remembers people and moments worth keepi
     </td>
     <td width="50%" valign="top">
       <h3>🌱 Shape her voice</h3>
-      <p>Edit her persona and style in two Markdown files. Preview or restore them in the panel. Changes take effect on the next turn.</p>
+      <p>Her persona and style live in two Markdown files. Edit and preview them in the panel. Changes take effect on the next turn.</p>
     </td>
   </tr>
   <tr>
