@@ -12,11 +12,11 @@ const signal = () => new AbortController().signal;
 test('vision content reaches DeepSeek as real multimodal input without leaking internal fields', async () => {
   const model = new DeepSeekModel(config().model, 'test-secret', async (_url, options) => {
     const body = JSON.parse(String(options?.body)) as { messages: Record<string, unknown>[] };
-    assert.deepEqual(body.messages[0]!.content, [{ type: 'text', text: '图片问题' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,test' } }]);
+    assert.deepEqual(body.messages[0]!.content, [{ type: 'text', text: '图片问题' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' } }]);
     assert.equal('images' in body.messages[0]!, false);
     return Response.json({ choices: [{ message: { role: 'assistant', content: '看到了。' }, finish_reason: 'stop' }] });
   });
-  await model.complete([{ role: 'user', content: '图片问题', images: [{ url: 'data:image/png;base64,test' }] }], [], signal());
+  await model.complete([{ role: 'user', content: '图片问题', images: [{ url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }] }], [], signal());
 });
 
 test('memory plugin configuration preserves blank credentials, masks them and survives restart', async () => {

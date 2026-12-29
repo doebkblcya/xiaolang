@@ -18,7 +18,7 @@ async function main(): Promise<void> {
     if (stopping) return;
     stopping = true;
     controller.abort();
-    if (app) void app.stop().then(() => { process.exitCode = 0; }, () => { process.exitCode = 1; });
+    if (app) void app.stop().then(() => process.exit(0), () => process.exit(1));
   };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);

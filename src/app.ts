@@ -177,15 +177,28 @@ export async function createApp(config: Config, options: AppOptions) {
     log(ctx, 'application_stopping', undefined, 'lifecycle');
     state = 'stopped';
     beforeReady.length = 0;
+    let started = Date.now();
+    const phase = (state: string) => {
+      options.writeLog?.(JSON.stringify({ event: 'shutdown_phase', state, durationMs: Date.now() - started }));
+      started = Date.now();
+    };
     const active = ctx.get('chat');
-    try { await Promise.all([typeof active?.stop === 'function' ? active.stop() : undefined, ctx.get('reminders')?.stop(), ctx.get('conversation')?.stop()]); }
+    try {
+      const stopped = await Promise.allSettled([typeof active?.stop === 'function' ? active.stop() : undefined,
+        ctx.get('reminders')?.stop(), ctx.get('conversation')?.stop()]);
+      const failure = stopped.find(result => result.status === 'rejected');
+      if (failure) throw failure.reason;
+    }
     finally {
+      phase('tasks');
       try { if (typeof adapter?.stop === 'function') await adapter.stop(); }
       finally {
+        phase('adapter');
         if (chat && chat.state !== FiberState.DISPOSED) await chat.dispose();
         if (loader && loader.state !== FiberState.DISPOSED) await loader.dispose();
         for (const fiber of [...fibers].reverse()) if (fiber.state !== FiberState.DISPOSED) await fiber.dispose();
         await ctx.fiber.dispose();
+        phase('plugins');
       }
     }
   }

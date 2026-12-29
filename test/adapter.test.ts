@@ -181,11 +181,15 @@ test('QQ rejection, lost delivery and cancellation remain distinct and are never
 });
 
 test('QQ disconnect blocks sends until resume; stopping detaches listeners and startup timeout cleans up', async () => {
-  const client = new MockQQ(); const transport = adapter(client);
+  const client = new MockQQ(), events: string[] = [];
+  const transport = new QQOfficialAdapter(qqConfig(), 'fake', (code, details) => events.push(JSON.stringify({ code, ...details })),
+    () => client as unknown as QQClient);
   await transport.start(() => {});
-  client.emit('disconnected', {});
+  client.emit('disconnected', { code: 1000, reason: 'Gateway requested reconnect', willReconnect: true });
+  assert.match(events.at(-1)!, /gateway_reconnect.*ws_1000/);
   await assert.rejects(transport.reply(message(transport), 'reply', 0, new AbortController().signal), { code: 'qq_not_ready' });
   client.emit('resumed', {});
+  assert.match(events.at(-1)!, /resumed/);
   await transport.reply(message(transport), 'reply', 0, new AbortController().signal);
   await transport.stop();
   assert.equal(client.listenerCount('message'), 0);

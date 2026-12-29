@@ -36,6 +36,7 @@ function parts(entry: Log): string[] {
   if (entry.group) text.push(`群=${JSON.stringify(entry.group)}`);
   if (entry.reason) text.push(`原因=${reasons[entry.reason] ?? entry.reason}`);
   if (entry.preview !== undefined) text.push(`内容=${JSON.stringify(entry.preview)}`);
+  if (entry.batchId) text.push(`批次=${entry.batchId}`);
   if (entry.taskId) text.push(`提醒=${entry.taskId}`);
   if (entry.turn) text.push(`turn=${entry.turn}`);
   if (entry.messageId) text.push(`message=${entry.messageId}`);

@@ -6,8 +6,10 @@ import { object } from './contracts.js';
 import { check, Failure } from './errors.js';
 import { meterRequest } from './usage.js';
 import type { UsageMeter } from './usage.js';
+import { ModelImages } from './model-images.js';
 
 export class DeepSeekModel implements Model {
+  private images = new ModelImages();
   private balanceCache?: { expires: number; value: ModelBalance };
   private balancePending?: Promise<ModelBalance>;
   constructor(private config: Config['model'], private apiKey: string, private fetcher: typeof fetch = fetch, private meter?: UsageMeter) {}
@@ -42,6 +44,7 @@ export class DeepSeekModel implements Model {
   }
   async complete(messages: ModelMessage[], tools: ToolSchema[], signal: AbortSignal, options?: ModelOptions): Promise<ModelMessage> {
     const config = { ...this.config, ...options };
+    messages = await this.images.prepare(messages, signal);
     for (let attempt = 0; ; attempt++) {
       check(signal);
       try { return await this.request(messages, tools, signal, undefined, config, attempt + 1); }
@@ -54,6 +57,7 @@ export class DeepSeekModel implements Model {
   }
   async stream(messages: ModelMessage[], tools: ToolSchema[], signal: AbortSignal, write: (delta: string) => Promise<void>, options?: ModelOptions): Promise<ModelMessage> {
     const config = { ...this.config, ...options };
+    messages = await this.images.prepare(messages, signal);
     let emitted = false;
     for (let attempt = 0; ; attempt++) {
       check(signal);
@@ -65,7 +69,19 @@ export class DeepSeekModel implements Model {
       }
     }
   }
-  private request(messages: ModelMessage[], tools: ToolSchema[], signal: AbortSignal, write: ((delta: string) => Promise<void>) | undefined, config: Config['model'] & ModelOptions, attempt: number) {
+  private async request(messages: ModelMessage[], tools: ToolSchema[], signal: AbortSignal, write: ((delta: string) => Promise<void>) | undefined,
+    config: Config['model'] & ModelOptions, attempt: number) {
+    try { return await this.measured(messages, tools, signal, write, config, attempt); }
+    catch (error) {
+      if (!(error instanceof Failure) || error.code !== 'model_image_rejected') throw error;
+      check(signal);
+      this.images.reject(messages);
+      const text = messages.map(({ images, ...message }) => images?.length
+        ? { ...message, content: (message.content ?? '') + '\n本轮附图均不可用，请勿推断图中内容。' } : message);
+      return this.measured(text, tools, signal, write, config, attempt + 1);
+    }
+  }
+  private measured(messages: ModelMessage[], tools: ToolSchema[], signal: AbortSignal, write: ((delta: string) => Promise<void>) | undefined, config: Config['model'] & ModelOptions, attempt: number) {
     return meterRequest({ provider: 'deepseek', model: config.name, kind: 'chat', streaming: !!write,
       thinking: config.thinking ? config.reasoningEffort ?? 'enabled' : 'off', attempt },
     capture => this.once(messages, tools, signal, write, config, capture), this.meter);
@@ -97,7 +113,15 @@ export class DeepSeekModel implements Model {
       throw new Failure(combined.aborted ? 'model_timeout' : 'model_network', false, true);
     }
     if (!response.ok) {
-      await response.body?.cancel();
+      if (response.status === 400 && messages.some(m => m.images?.length)) {
+        const reader = response.body?.getReader();
+        const chunk = await reader?.read().catch(() => undefined);
+        await reader?.cancel().catch(() => {});
+        const detail = new TextDecoder().decode(chunk?.value?.subarray(0, 4096));
+        if (/image|图片|图像/i.test(detail) && /dimension|resolution|aspect|pixels?|width|height|size|format|decode|too (large|long)|分辨率|尺寸|宽高|格式|像素/i.test(detail)) {
+          throw new Failure('model_image_rejected');
+        }
+      } else await response.body?.cancel();
       throw new Failure(`model_http_${response.status}`, false, response.status === 429 || response.status >= 500);
     }
     let raw: unknown;

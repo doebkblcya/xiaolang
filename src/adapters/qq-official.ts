@@ -1,6 +1,6 @@
 import type { Context } from 'cordis';
 import { ApiError, QQBot } from '@tencent-connect/qqbot-nodejs';
-import type { QQBotInboundMessage, QQBotOptions } from '@tencent-connect/qqbot-nodejs';
+import type { GatewayDisconnect, QQBotInboundMessage, QQBotOptions } from '@tencent-connect/qqbot-nodejs';
 import type { Adapter, IncomingMessage, Message, PushTarget, Log, SendReceipt } from '../contracts.js';
 import { id, log, object } from '../contracts.js';
 import { abortable, check, Failure } from '../errors.js';
@@ -136,8 +136,26 @@ export class QQOfficialAdapter implements Adapter {
     let resolve!: () => void;
     let reject!: (reason: Failure) => void;
     const connected = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
-    const onReady = () => { this.ready = true; this.connection = 'connected'; this.report('qq_connected'); resolve(); };
-    const onDisconnect = () => { this.ready = false; this.connection = 'disconnected'; this.report('qq_disconnected'); };
+    let connectedAt = 0, disconnectedAt = 0;
+    const connectedAs = (state: string) => {
+      connectedAt = Date.now();
+      this.ready = true; this.connection = 'connected';
+      this.report('qq_connected', { state, durationMs: disconnectedAt ? connectedAt - disconnectedAt : undefined });
+      disconnectedAt = 0;
+      resolve();
+    };
+    const onReady = () => connectedAs('ready');
+    const onResume = () => connectedAs('resumed');
+    const onDisconnect = ({ code, reason, willReconnect }: GatewayDisconnect) => {
+      disconnectedAt = Date.now();
+      this.ready = false; this.connection = 'disconnected';
+      // Remote close text may include identifiers. Only publish known SDK reasons.
+      const category = reason === 'Gateway requested reconnect' ? 'gateway_reconnect'
+        : reason === 'Invalid gateway session' ? 'invalid_session' : 'socket_closed';
+      this.report('qq_disconnected', { reason: category, state: willReconnect ? 'reconnecting' : 'closed',
+        errorCode: 'ws_' + code, durationMs: connectedAt ? disconnectedAt - connectedAt : undefined });
+      connectedAt = 0;
+    };
     const onError = (error: Error) => { this.connection = 'error'; this.diagnostic(error); this.report('qq_connection_error'); };
     const onMessage = (_ctx: unknown, event: QQBotInboundMessage) => {
       try {
@@ -159,7 +177,7 @@ export class QQOfficialAdapter implements Adapter {
       this.relationships.set(group ? 'group' : 'private', recipient, patch, stamp);
       this.report('qq_relationship_changed', { group, state: event, label: 'QQ 会话状态变化' });
     };
-    this.client.on('ready', onReady).on('resumed', onReady).on('disconnected', onDisconnect).on('error', onError).on('message', onMessage).on('rawEvent', onRaw);
+    this.client.on('ready', onReady).on('resumed', onResume).on('disconnected', onDisconnect).on('error', onError).on('message', onMessage).on('rawEvent', onRaw);
     const timer = setTimeout(() => reject(new Failure('qq_connect_timeout')), this.config.connectTimeoutMs);
     this.cancelStart = () => reject(new Failure('qq_stopped'));
     this.running = this.client.start().then(() => {
@@ -171,7 +189,7 @@ export class QQOfficialAdapter implements Adapter {
       this.connection = 'error'; this.report('qq_connection_failed');
       reject(new Failure('qq_connection_failed'));
     }).finally(() => {
-      this.client.off('ready', onReady).off('resumed', onReady).off('disconnected', onDisconnect).off('error', onError).off('message', onMessage).off('rawEvent', onRaw);
+      this.client.off('ready', onReady).off('resumed', onResume).off('disconnected', onDisconnect).off('error', onError).off('message', onMessage).off('rawEvent', onRaw);
     });
     try { await connected; }
     catch (error) { await this.stop(); throw error; }

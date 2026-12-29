@@ -71,3 +71,36 @@ test('per-request low-effort thinking expands the extraction budget without chan
   assert.equal(bodies[1]?.reasoning_effort, undefined); assert.equal(bodies[1]?.max_tokens, settings.maxOutputTokens);
   assert.equal(settings.thinking, false); assert.equal(settings.reasoningEffort, 'high');
 });
+
+test('long screenshots become a single bounded contact sheet; image rejection retries only as text', async () => {
+  const sharp = (await import('sharp')).default;
+  const bytes = await sharp({ create: { width: 960, height: 14618, channels: 3, background: 'red' } }).jpeg().toBuffer();
+  const url = 'data:image/jpeg;base64,' + bytes.toString('base64');
+  const messages = [{ role: 'user' as const, content: 'test', images: [{ url }] }];
+  const requests: unknown[] = [];
+  const model = new DeepSeekModel(config().model, 'fake', async (_input, init) => {
+    const content = JSON.parse(String(init?.body)).messages[0].content;
+    requests.push(content);
+    if (requests.length === 1) return Response.json({ error: { message: 'image height exceeds limit' } }, { status: 400 });
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }] });
+  });
+  for (let n = 0; n < 2; n++) await model.complete(messages, [], new AbortController().signal);
+  const first = requests[0] as [{ text: string }, { image_url: { url: string } }];
+  assert.match(first[0].text, /分栏/);
+  const meta = await sharp(Buffer.from(first[1].image_url.url.split(',')[1]!, 'base64')).metadata();
+  assert.ok(meta.width <= 2048 && meta.height <= 2048 && meta.width > 1500);
+  assert.equal(requests.length, 3);
+  for (const content of requests.slice(1)) assert.match(String(content), /不可用/);
+  assert.equal(messages[0]!.images[0]!.url, url);
+});
+
+test('unrelated 400 does not discard attachments or trigger extra requests', async () => {
+  let calls = 0;
+  const model = new DeepSeekModel(config().model, 'fake', async () => {
+    calls++;
+    return Response.json({ error: { message: 'invalid tool arguments' } }, { status: 400 });
+  });
+  await assert.rejects(model.complete([{ role: 'user', content: 'test', images: [{ url: 'https://example.invalid/image' }] }],
+    [], new AbortController().signal), { code: 'model_http_400' });
+  assert.equal(calls, 1);
+});

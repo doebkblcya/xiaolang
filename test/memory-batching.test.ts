@@ -72,3 +72,23 @@ test('an unsuccessful batch retains its cursor and new arrivals cannot bypass th
   t.mock.timers.setTime(now + 60000); await memory.process(false);
   assert.equal(attempts, 2); assert.equal(memory.status().processedThrough, 2);
 });
+
+test('Wiki exhaustion forces finish then retries a smaller prefix without skipping evidence', async t => {
+  let step = 0;
+  const model = new FakeModel(async () => ({ role: 'assistant', content: null, tool_calls: [{
+    id: String(++step), type: 'function', function: { name: step <= 12 ? 'wiki_search' : 'finish', arguments: '{}' },
+  }] }));
+  const app = await createApp(settings(), { adapter: new FakeAdapter(), model: new FakeModel(), memoryModel: model });
+  t.after(() => app.stop());
+  const memory = app.ctx.memory as ChatMemory;
+  for (let id = 1; id <= 4; id++) app.ctx.intake.receive(event('消息' + id, id));
+  await memory.process();
+  assert.equal(memory.status().processedThrough, 0);
+  assert.equal(model.options[11]?.toolChoice, 'required');
+  assert.match(model.requests[2]!.at(-1)!.content!, /alreadyRead/);
+  assert.match(model.requests[8]!.at(-1)!.content!, /仅剩/);
+  await memory.process();
+  assert.equal(memory.status().processedThrough, 2);
+  await memory.process();
+  assert.equal(memory.status().processedThrough, 4);
+});
