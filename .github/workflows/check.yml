@@ -27,6 +27,7 @@ jobs:
         run: |
           docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint node \
             -v "$GITHUB_WORKSPACE/dist/host:/app/dist:ro" \
+            -v "$GITHUB_WORKSPACE/assets:/app/assets:ro" \
             -v "$GITHUB_WORKSPACE/node_modules:/app/node_modules:ro" \
             -v "$GITHUB_WORKSPACE/package.json:/app/package.json:ro" \
             -v "$GITHUB_WORKSPACE/dist/plugins:/app/plugins:rw" \
