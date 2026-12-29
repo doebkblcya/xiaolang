@@ -10,14 +10,49 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version: '22.23.2'
           cache: npm
       - run: npm ci --ignore-scripts --no-fund --no-audit
       - run: npm test
-      - run: docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t xiaolang:check -t "xiaolang:$GITHUB_SHA" .
+      - id: scope
+        env:
+          BASE: ${{ github.event.before }}
+        run: echo "release=$(node scripts/release-scope.mjs "$BASE")" >> "$GITHUB_OUTPUT"
+      - name: Smoke test standalone plugins against the compiled host
+        if: steps.scope.outputs.release == 'plugins'
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint node \
+            -v "$GITHUB_WORKSPACE/dist/host:/app/dist:ro" \
+            -v "$GITHUB_WORKSPACE/node_modules:/app/node_modules:ro" \
+            -v "$GITHUB_WORKSPACE/package.json:/app/package.json:ro" \
+            -v "$GITHUB_WORKSPACE/dist/plugins:/app/plugins:rw" \
+            -v "$GITHUB_WORKSPACE/config.example.json:/app/config.example.json:ro" \
+            -v "$GITHUB_WORKSPACE/test/container-smoke.mjs:/smoke.mjs:ro" \
+            node:22.23.2-bookworm-slim /smoke.mjs
+      - name: Package standalone plugins
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          mkdir -p "$RUNNER_TEMP/xiaolang-plugins"
+          tar -czf "$RUNNER_TEMP/xiaolang-plugins/xiaolang-plugins.tar.gz" -C dist/plugins .
+          cd "$RUNNER_TEMP/xiaolang-plugins"
+          sha256sum xiaolang-plugins.tar.gz > SHA256SUMS
+      - name: Upload standalone plugins for updates without downloading the image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaolang-plugins-${{ github.sha }}
+          path: ${{ runner.temp }}/xiaolang-plugins/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - if: steps.scope.outputs.release == 'full'
+        run: docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t xiaolang:check -t "xiaolang:$GITHUB_SHA" .
       - name: Load an external plugin in the built container without network access
+        if: steps.scope.outputs.release == 'full'
         run: |
           docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint node \
             -v "$GITHUB_WORKSPACE/dist/plugins:/app/plugins:rw" \
@@ -25,31 +60,19 @@ jobs:
             -v "$GITHUB_WORKSPACE/test/container-smoke.mjs:/smoke.mjs:ro" \
             xiaolang:check /smoke.mjs
       - name: Export the verified Docker image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: steps.scope.outputs.release == 'full' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           mkdir -p "$RUNNER_TEMP/xiaolang-image"
           docker save "xiaolang:$GITHUB_SHA" | gzip > "$RUNNER_TEMP/xiaolang-image/xiaolang-linux-amd64.tar.gz"
-          tar -czf "$RUNNER_TEMP/xiaolang-image/xiaolang-plugins.tar.gz" -C dist/plugins .
+          cp "$RUNNER_TEMP/xiaolang-plugins/xiaolang-plugins.tar.gz" "$RUNNER_TEMP/xiaolang-image/"
           cd "$RUNNER_TEMP/xiaolang-image"
           sha256sum xiaolang-linux-amd64.tar.gz xiaolang-plugins.tar.gz > SHA256SUMS
-          mkdir -p "$RUNNER_TEMP/xiaolang-plugins"
-          cp xiaolang-plugins.tar.gz "$RUNNER_TEMP/xiaolang-plugins/"
-          sha256sum xiaolang-plugins.tar.gz > "$RUNNER_TEMP/xiaolang-plugins/SHA256SUMS"
       - name: Upload the Docker image archive
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: steps.scope.outputs.release == 'full' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: xiaolang-linux-amd64-${{ github.sha }}
           path: ${{ runner.temp }}/xiaolang-image/
-          compression-level: 0
-          retention-days: 7
-          if-no-files-found: error
-      - name: Upload standalone plugins for updates without downloading the image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
-        with:
-          name: xiaolang-plugins-${{ github.sha }}
-          path: ${{ runner.temp }}/xiaolang-plugins/
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
