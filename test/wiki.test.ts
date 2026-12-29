@@ -248,3 +248,33 @@ test('pages removed with a deleted or forgotten source are rebuilt from the rema
   await memory.process();
   assert.deepEqual(seen, [3]);
 });
+
+test('direct recall respects preferences, topic, opt-out, session and speaker boundaries', async t => {
+  const { intake, invoke, memory, store } = await fixture(t);
+  intake.receive(event('以后用英文吧', 1));
+  await invoke(1, 'wiki_write', { ...edit, content: '# 小明\n## 交流偏好\n\n英文交流\n## 共同经历\n- 上次搬到 NAS 的项目传完了。\n- 无关的其他细节' });
+  intake.receive(event('还记得上次 NAS 的事吗', 2));
+  intake.receive(event('还记得上次 NAS 的事吗', 3, 101));
+  intake.receive(event('还记得上次 NAS 的事吗', 4, 100, 202));
+  const recall = async (seq: number, reason = 'keyword') => (await memory.prepare({
+    message: store.record(seq)!.message, reason, id: String(seq) }, new AbortController().signal))!.recall;
+  assert.match((await recall(1))[0]!.text, /英文交流/);
+  assert.doesNotMatch((await recall(1))[0]!.text, /传完/);
+  assert.match((await recall(2))[0]!.text, /传完/);
+  assert.doesNotMatch((await recall(2))[0]!.text, /无关/);
+  assert.deepEqual(await recall(2, 'proactive'), []);
+  assert.deepEqual(await recall(3), []);
+  assert.deepEqual(await recall(4), []);
+  memory.settings.impression = false;
+  assert.deepEqual(await recall(2), []);
+});
+
+test('a direct question can find a shared event by title without leaking unrelated lines', async t => {
+  const { intake, invoke, memory, store } = await fixture(t);
+  intake.receive(event('那天一起看决赛', 1));
+  await invoke(1, 'wiki_write', { ...edit, kind: 'events', key: '决赛夜', content: '# 世界赛决赛夜\n大家一起熬到早上。\n别的事。' });
+  intake.receive(event('还记得上次世界赛吗？', 2));
+  const view = await memory.prepare({ message: store.record(2)!.message, reason: 'mention', id: 'event' }, new AbortController().signal);
+  assert.match(view!.recall[0]!.text, /熬到早上/);
+  assert.doesNotMatch(view!.recall[0]!.text, /别的事/);
+});
