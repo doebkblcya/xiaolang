@@ -102,7 +102,7 @@ export class SqliteStore implements Store {
     return { ...message, segments: resolve(message.segments) };
   }
   records(query: { after?: number; before?: number; fence?: number; session?: string; limit: number; incoming?: boolean }) {
-    const rows = this.db.prepare(`SELECT seq,direction,session,payload,source_seq FROM messages WHERE seq>? AND seq<?
+    const rows = this.db.prepare(`SELECT seq,key,direction,session,payload,source_seq FROM messages WHERE seq>? AND seq<?
       AND (? IS NULL OR (direction='in' AND seq<?) OR (direction='out' AND source_seq<?))
       AND (? IS NULL OR session=?) AND (?=0 OR direction='in') ORDER BY seq ${query.after !== undefined ? 'ASC' : 'DESC'} LIMIT ?`)
       .all(query.after ?? 0, query.before ?? Number.MAX_SAFE_INTEGER, query.fence ?? null, query.fence ?? null, query.fence ?? null,
@@ -111,14 +111,13 @@ export class SqliteStore implements Store {
       const source = row.direction === 'in' ? row : this.db.prepare('SELECT seq,payload FROM messages WHERE seq=?').get(Number(row.source_seq));
       if (!source) return [];
       const message = this.resolveReferences({ ...JSON.parse(String(source.payload)), seq: Number(source.seq) });
-      if (row.direction === 'out') {
-        const sentAt = (JSON.parse(String(row.payload)) as { sentAt?: number }).sentAt;
-        if (typeof sentAt === 'number') message.time = sentAt;
-      }
+      const outbound = row.direction === 'out' ? JSON.parse(String(row.payload)) as { text: string; sentAt?: number } : undefined;
+      if (typeof outbound?.sentAt === 'number') message.time = outbound.sentAt;
       // A reply remembers whether it was summoned or volunteered, so later judgements can tell the two apart.
       const reason = row.direction === 'out' ? this.db.prepare('SELECT reason FROM turns WHERE message_key=?').get(message.key)?.reason : undefined;
       return [{ seq: Number(row.seq), direction: row.direction as 'in' | 'out', session: String(row.session), message,
-        text: row.direction === 'in' ? render(message) : String((JSON.parse(String(row.payload)) as { text: string }).text), ...(reason ? { reason: String(reason) } : {}) }];
+        text: outbound ? String(outbound.text) : render(message),
+        ...(outbound ? { sentAt: outbound.sentAt, reminder: String(row.key).startsWith('reminder:') } : {}), ...(reason ? { reason: String(reason) } : {}) }];
     });
   }
   record(seq: number) { return this.records({ after: seq - 1, before: seq + 1, limit: 1 })[0]; }

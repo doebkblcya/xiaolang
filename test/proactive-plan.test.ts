@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { replayConversation } from '../eval/conversation.js';
 import { createApp } from '../src/app.js';
 import { proactiveDefaults } from '../src/trigger-config.js';
 import { config, deferred, event, FakeAdapter, FakeModel } from './fixtures.js';
@@ -272,4 +273,29 @@ test('empty or self-only birthday searches stop even in a parallel batch and lea
   assert.ok(available[1]!.includes('reply') && !available[1]!.some(name => ['read_chat_history','wiki_read','wiki_search'].includes(name)));
   assert.match(JSON.stringify(model.requests[1]), /retrieval_limit/);
   assert.equal(adapter.sent[0]?.text, '没有查到');
+});
+
+test('a backlog target beyond 500 records is restored once, respecting deletion, session and snapshot', async t => {
+  const cfg = config();
+  cfg.chatEnabled = false;
+  const app = await createApp(cfg, { model: new FakeModel(), adapter: new FakeAdapter() });
+  t.after(() => app.stop());
+  const { intake, conversation, store } = app.ctx;
+  intake.receive(event('旧目标', 1));
+  intake.receive(event('跨群', 2, 101));
+  for (let i = 3; i <= 505; i++) intake.receive(event('普通消息' + i, i));
+  const message = store.record(1)!.message;
+  const prepare = (inputs: number[]) => conversation.prepare({ id: 'test', reason: 'proactive', message,
+    through: 504, observation: { id: 'pending', inputs } }, new AbortController().signal);
+  const timeline = (await prepare([1])).timeline!;
+  assert.deepEqual(timeline.map(row => row.seq), [1, ...Array.from({ length: 500 }, (_, i) => i + 5)]);
+  await assert.rejects(prepare([2]), /cancelled/);
+  await assert.rejects(prepare([505]), /cancelled/);
+  (store as SqliteStore).database.exec('INSERT INTO memory_suppressed VALUES(1)');
+  await assert.rejects(prepare([1]), /cancelled/);
+});
+
+test('delayed observation, follow-up and quoted diversion retain timeline and separate targets', async () => {
+  const checks = await replayConversation();
+  assert.deepEqual(Object.entries(checks).filter(([, ok]) => !ok), []);
 });

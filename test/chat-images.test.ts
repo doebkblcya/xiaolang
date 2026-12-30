@@ -130,7 +130,7 @@ test('current images and explicit history inspection work without Memory or capt
   cfg.plugins!.entries.push({ id: 'xiaolang-memory', module: './xiaolang-memory/index.mjs', enabled: false });
   const model = new FakeModel(async input => {
     const last = input.at(-1)!;
-    if (last.content?.includes('再看一次')) return { role: 'assistant', content: null, tool_calls: [
+    if (last.role === 'user' && input.at(-2)?.content?.includes('再看一次')) return { role: 'assistant', content: null, tool_calls: [
       { id: 'look', type: 'function', function: { name: 'inspect_chat_image', arguments: '{"imageId":"img_1_1"}' } }] };
     return { role: 'assistant', content: '看到了' };
   });
@@ -251,6 +251,6 @@ test('a missing picture and an over-budget picture stay labeled without stopping
   assert.equal(current.images?.length, 1);
   assert.match(current.content!, /未附原图：img_1_1 .*img_1_3/);
   assert.match(current.content!, /实际附图（按顺序）：img_1_2/);
-  assert.match(current.content!, /img_1_1\]对比一下\[图片 img_1_2\]/);
+  assert.match(model.requests[0]!.at(-2)!.content!, /img_1_1\]对比一下\[图片 img_1_2\]/);
   assert.equal(adapter.sent.length, 1);
 });

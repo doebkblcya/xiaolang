@@ -75,3 +75,16 @@ test('stable rules and history precede changing recall and runtime data without 
   assert.ok(result.at(-1)!.content!.indexOf('本轮记忆') < result.at(-1)!.content!.indexOf('当前问题'));
   assert.throws(() => assemble(current, { instructions: '规则', history: [], current: '长'.repeat(500) }, 100, 0), /input_too_long/);
 });
+
+test('timeline pins sparse targets under pressure without pinning unrelated replies or moving old targets', () => {
+  const current = normalize(event('目标乙'), new FakeAdapter(), [])!;
+  const history = ['早期闲聊', '目标甲', '超长回答'.repeat(500), '目标乙', '最新记录']
+    .map((content, i) => ({ role: i === 2 ? 'assistant' as const : 'user' as const, content }));
+  const context = { instructions: '人设', history, historySeqs: [1, 3, 5, 7, 9], targets: [3, 7], current: '可回复的目标 seq：3,7' };
+  const { messages } = assemble(current, context, 500, 0);
+  assert.deepEqual(messages.slice(-4).map(m => m.content), ['目标甲', '目标乙', '最新记录', context.current]);
+  assert.doesNotMatch(JSON.stringify(messages), /超长回答|早期闲聊/);
+  assert.throws(() => assemble(current, { ...context, targets: [5] }, 500, 0), /invalid_context_plan/);
+  assert.throws(() => assemble(current, context, 120, 0), /input_too_long/);
+  assert.throws(() => assemble(current, { ...context, targets: [8] }, 500, 0), /invalid_context_plan/);
+});

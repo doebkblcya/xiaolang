@@ -128,6 +128,8 @@ export interface Store {
 }
 export interface ChatRecord {
   seq: number; session: string; direction: 'in' | 'out'; message: Message; text: string;
+  /** Confirmed outbound metadata. Older rows may have no send timestamp. */
+  sentAt?: number; reminder?: boolean;
   /** For replies: the trigger reason of the turn that sent it ('proactive' for autonomous ones). */
   reason?: string;
 }
@@ -149,6 +151,8 @@ export interface Persona {
 export interface PreparedMemory {
   /** Raw messages after the summary watermark, oldest first; `historySeqs` holds each message's seq. */
   history: ModelMessage[]; historySeqs?: number[];
+  /** Current and historical records in session order. Absent on older providers. */
+  timeline?: { seq: number; message: ModelMessage }[];
   /** Summary segments up to the watermark, oldest first. A failed segment carries a placeholder line instead of a summary. */
   segments?: { id: string; from: number; through: number; text: string }[];
   /** Recall candidates, best first. The turn's context plan decides how many fit. */

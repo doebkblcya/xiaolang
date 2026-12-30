@@ -79,7 +79,9 @@ test('tool continuation preserves IDs and reasoning; final result alone is deliv
   app.ctx.intake.receive(event('小狼再说一遍', 2));
   await app.ctx.chat.idle();
   assert.ok(!model.requests[2]!.some(message => message.reasoning_content));
-  assert.ok(model.requests[2]!.some(message => message.content === '当前时间已查询。'));
+  const sent = model.requests[2]!.find(message => message.role === 'assistant');
+  assert.match(sent!.content!, /^\[seq 2 \S+ 小狼 回复 seq 1\] 当前时间已查询。$/);
+  assert.doesNotMatch(JSON.stringify(model.requests[2]), /先查询|clock-1|provider-state/);
 });
 
 test('stopping and replacing chat leaves observation alive and never doubles the default reply', async t => {

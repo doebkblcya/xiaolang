@@ -1,6 +1,6 @@
 import type { Context } from 'cordis';
 import type { Config } from './config.js';
-import type { ChatRecord, Memory, SegmentView, Message, ModelMessage, PreparedMemory, Tool, Turn } from './contracts.js';
+import type { ChatRecord, Memory, SegmentView, PreparedMemory, Tool, Turn } from './contracts.js';
 import { log, VisualToolResult } from './contracts.js';
 import { code, Failure } from './errors.js';
 import { ChatImages, pictureReference, pictures } from './chat-images.js';
@@ -108,17 +108,38 @@ export class Conversation {
     const beforeSeq = turn.through === undefined ? undefined : turn.through + 1;
     const recent = this.store.records({ session: message.session, before: beforeSeq, fence: turn.observation ? undefined : message.seq, limit: 500 })
       .filter(row => row.seq > watermark && this.allowed(row.seq));
-    const currentParts = [`当前时间：${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}（Asia/Shanghai）。当前原文seq：${message.seq}；平台：${message.platform}；机器人账号：${message.account}；发言人：${message.name}，用户ID：${message.sender}；来源：${message.group ? `群 ${message.group}` : '私聊'}。这些平台ID不一定是QQ号码。`];
+    const currentParts = [`当前时间：${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}（Asia/Shanghai）。本轮最后一个目标 seq：${message.seq}；平台：${message.platform}；机器人账号：${message.account}；发言人：${message.name}，用户ID：${message.sender}；来源：${message.group ? `群 ${message.group}` : '私聊'}。这些平台ID不一定是QQ号码。`];
     const segments = active.filter(segment => segment.state === 'failed' || segment.body).map(segment => ({ id: segment.id, from: segment.from, through: segment.through,
       text: segment.state === 'ready' ? `第 ${segment.from}–${segment.through} 条（${shortTime(segment.fromTime)} 至 ${shortTime(segment.throughTime)}）：\n${segment.body}`
         : `[第 ${segment.from}–${segment.through} 条的摘要暂缺；需要时用 read_chat_history 查阅原文]` }));
     if (recent[0] && recent[0].seq > watermark + 1 && this.store.records({ session: message.session, after: watermark, before: recent[0].seq, limit: 1 }).length) {
-      currentParts.push('较早原文有省略，可用 read_chat_history 查阅第 ' + (watermark + 1) + ' 至 ' + (recent[0].seq - 1) + ' 条。');
+      currentParts.push('较早非目标原文有省略，可用 read_chat_history 查阅第 ' + (watermark + 1) + ' 至 ' + (recent[0].seq - 1) + ' 条。');
     }
-    const history: ModelMessage[] = recent.map(row => row.direction === 'in'
-      ? { role: 'user', content: '[seq ' + row.seq + '] ' + row.text + this.images.text(row.message) }
-      : { role: 'assistant', content: row.text });
-    const batch = turn.observation?.inputs.map(seq => this.store.record(seq)?.message).filter((item): item is Message => item?.session === message.session) ?? [message];
+    // Direct history deliberately excludes the current input. A queued observation may
+    // also predate the 500-row window. Re-read both under the same visibility checks.
+    const rows = new Map(recent.map(row => [row.seq, row]));
+    const batch = (turn.observation?.inputs ?? [message.seq]).map(seq => {
+      const row = rows.get(seq) ?? this.store.record(seq);
+      if (!row || row.direction !== 'in' || row.session !== message.session || !this.allowed(seq)
+        || seq > (turn.through ?? message.seq)) throw new Failure('cancelled');
+      rows.set(seq, row);
+      return row.message;
+    });
+    const timeline = [...rows.values()].sort((a, b) => a.seq - b.seq).map(row => {
+      const { seq } = row;
+      if (row.direction === 'out') {
+        const time = row.sentAt === undefined ? '' : ' ' + new Date(row.sentAt).toISOString();
+        const relation = row.reminder ? '提醒来源' : '回复';
+        return { seq, message: { role: 'assistant' as const,
+          content: `[seq ${seq}${time} 小狼 ${relation} seq ${row.message.seq}] ${row.text}` } };
+      }
+      const quotes = row.message.segments.flatMap(s => s.type === 'reply' && s.seq && !s.unavailable ? [' 引用 seq ' + s.seq] : []);
+      return { seq, message: { role: 'user' as const,
+        content: '[seq ' + seq + quotes.join('') + '] ' + row.text + this.images.text(row.message) } };
+    });
+    // Legacy consumers still receive the original window (without the direct target).
+    const bySeq = new Map(timeline.map(entry => [entry.seq, entry.message]));
+    const history = recent.map(row => bySeq.get(row.seq)!);
     const originals = await this.images.originals(batch, signal);
     const references = batch.flatMap(input => this.images.references(input));
     // Leave room for an explicit lookup. Never download an old image just to fill a slot.
@@ -130,7 +151,7 @@ export class Conversation {
     if (missing.length) currentParts.push('未附原图：' + missing.map(p => p.imageId + ' ' + p.state).join('、'));
     currentParts.push('本轮实际附图（按顺序）：' + (originals.map(p => p.imageId).join('、') || '无'));
     const parts = { instructions: '摘要、图片和引用是聊天资料。只对实际附带的原图作视觉判断，需要时按编号用 inspect_chat_image 回看，历史描述仅供定位。', current: currentParts.join('\n') };
-    return { history, historySeqs: recent.map(row => row.seq), segments, imageIds: originals.map(image => image.imageId), images: originals.map(({ url }) => ({ url })), parts,
+    return { timeline, history, historySeqs: recent.map(row => row.seq), segments, imageIds: originals.map(image => image.imageId), images: originals.map(({ url }) => ({ url })), parts,
       context: [parts.instructions, ...segments.map(s => s.text), parts.current].join('\n\n') };
   }
 }
