@@ -1,3 +1,4 @@
+import { lookups, RecentEvidence, Retrieval } from './retrieval.js';
 import { runAgent } from './agent.js';
 import { ReplyLimit } from './output.js';
 import { withUsage } from './usage.js';
@@ -100,19 +101,22 @@ const actions: ToolSchema[] = [
 ];
 const terminal = new Set(actions.map(tool => tool.function.name));
 
-async function participate(ctx: Context, config: Config, turns: Turn[], through: number, signal: AbortSignal, identity: string) {
+async function participate(ctx: Context, config: Config, turns: Turn[], through: number, signal: AbortSignal, identity: string, evidence: RecentEvidence) {
   const turn = turns.at(-1)!, id = turns[0]!.id, observing = turn.reason === 'proactive';
   const reads = new Set(ctx.tools.list().filter(tool => tool.effect === 'read' && tool.access === 'everyone').map(tool => tool.name));
   const plugins = ctx.tools.schemas(turn.message).filter(tool => !terminal.has(tool.function.name) && (!observing || reads.has(tool.function.name)));
   const allowed = new Set(plugins.map(tool => tool.function.name));
   const tools = [...actions.filter(tool => observing || tool.function.name === 'reply'), ...plugins];
   const memoryService = ctx.get('memory');
-  const snapshot = { ...turn, id, through };
+  const retrieval = new Retrieval(turns[0]!.message.seq);
+  const follow = evidence.follow(turn.message, ctx.store, seq => ctx.store.sourceAllowed(seq) && memoryService?.sourceAllowed?.(seq) !== false);
+  const snapshot = { ...turn, id, through, previousPages: follow?.pages };
   const memory = await memoryService?.prepare(snapshot, signal) ?? await ctx.get('conversation')?.prepare(snapshot, signal);
   const measure = (value: unknown) => contextSize(value, config.limits);
   const budget = inputBudget(config);
   const instructions = [identity,
     memory?.parts?.instructions ?? memory?.context,
+    '追问时接着上次命中的原文查，必要时用 read_chat_history 只传 seq 看前后文。核对发言人、被提到的人和日期。当前问题、你自己的回复和转发梗都不能证明事情发生过。被质疑时先复核，查不到就说不确定，不补编人物或时间。',
     '只有调用 reply 才会在 QQ 发言。你可以边查边说，也可以直接发出最终回复。最后一次发言用 final=true。如果已完成回复或决定不参与旁听，可用 finish 收尾。'].filter(Boolean).join('\n\n');
   const event = observing
     ? '你在群里旁听。根据自己的兴趣和判断参与一个或多个话题，也可以调用 finish 不说话。留意消息是对谁说的。'
@@ -129,7 +133,7 @@ async function participate(ctx: Context, config: Config, turns: Turn[], through:
   const { messages, plan } = assemble(turn.message, {
     instructions, segments: memory?.segments,
     history: previous?.map(row => row.message) ?? memory?.history ?? ctx.store.history(first, config.limits.history),
-    historySeqs: previous?.map(row => row.seq), recall: memory?.recall, eventText,
+    historySeqs: previous?.map(row => row.seq), recall: [...follow?.recall ?? [], ...memory?.recall ?? []], eventText,
     current: [memory?.parts?.current, event, '可回复的目标 seq：' + inputs.join(',')].filter(Boolean).join('\n'),
     minimumHistory: segmentPolicy.minimumHistory, recallTokens: config.memory?.recallTokens ?? memoryDefaults.recallTokens,
   }, budget, measure(tools), measure, memory?.images);
@@ -141,6 +145,7 @@ async function participate(ctx: Context, config: Config, turns: Turn[], through:
   const scope = turn.message.group ? 'group' : 'private';
   await runAgent({ messages, tools, terminal, signal, steps: config.limits.steps,
     async complete(input, available, step, force) {
+      if (retrieval.stopped) available = available.filter(t => !lookups.has(t.function.name));
       if (measure(input) + measure(available) > budget) throw new Failure('context_budget');
       const started = performance.now(), details = { model: config.model.name, step, imageCount: current.images?.length ?? 0 };
       log(ctx, 'model_started', id, 'model', details);
@@ -182,12 +187,14 @@ async function participate(ctx: Context, config: Config, turns: Turn[], through:
             sending = true;
             const receipt = await ctx.output.reply(target, args.messages, offset, signal, !observing && !args.final);
             if (!observing && !offsets.size && !args.final) tools.push(actions.find(action => action.function.name === 'finish')!);
+            if (receipt.sent && turns.length === 1) evidence.save(target.message, retrieval.references, follow);
             offsets.set(target.message.seq, offset + receipt.sent);
             if (observing) ctx.trigger.delivered?.(target.message);
             value = receipt;
             done = args.final;
           }
         } else {
+          if (retrieval.stopped && lookups.has(tool)) throw new Failure('retrieval_limit');
           if (lastStep || !allowed.has(tool) || (observing && !ctx.tools.list().some(entry =>
             entry.name === tool && entry.effect === 'read' && entry.access === 'everyone'))) throw new Failure('tool_unavailable');
           const timeout = ctx.tools.timeout(tool) ?? config.limits.toolTimeoutMs;
@@ -207,7 +214,8 @@ async function participate(ctx: Context, config: Config, turns: Turn[], through:
         }
       } catch (error) {
         const unknown = error instanceof Failure && error.unknownOutcome;
-        const content = JSON.stringify({ ok: false, error: code(error),
+        const hint = lookups.has(tool) && !retrieval.stopped ? retrieval.observe(tool, undefined) : undefined;
+        const content = JSON.stringify({ ok: false, error: code(error), hint,
           ...(error instanceof ReplyLimit ? { remaining: error.remaining, hint: '合并消息后重试，本次未发送。' } : {}) });
         ctx.store.toolEnd(id, call.id, unknown ? 'unknown' : 'failed', content);
         log(ctx, unknown ? 'tool_unknown' : 'tool_failed', id, 'tool', { tool, durationMs: elapsed(started), errorCode: code(error) });
@@ -215,7 +223,8 @@ async function participate(ctx: Context, config: Config, turns: Turn[], through:
         if (unknown) throw new Failure('tool_outcome_unknown', true);
         return { content };
       }
-      let content = JSON.stringify({ ok: true, result: value ?? null });
+      const hint = lookups.has(tool) ? retrieval.observe(tool, value) : undefined;
+      let content = JSON.stringify({ ok: true, hint, result: value ?? null });
       if (content.length > config.limits.toolResultChars) content = JSON.stringify({ ok: true, truncated: true, preview: content.slice(0, config.limits.toolResultChars - 100) });
       ctx.store.toolEnd(id, call.id, 'succeeded', content);
       log(ctx, 'tool_completed', id, 'tool', { tool, durationMs: elapsed(started) });
@@ -228,6 +237,7 @@ async function participate(ctx: Context, config: Config, turns: Turn[], through:
 export const chatPlugin: Plugin.Object<Config> = {
   name: 'xiaolang-chat', inject: ['store', 'scheduler', 'trigger', 'model', 'tools', 'output'],
   apply(ctx, config) {
+    const evidence = new RecentEvidence();
     const controller = new AbortController(), jobs = new Set<Promise<void>>();
     const stop = async () => {
       remove();
@@ -271,7 +281,7 @@ export const chatPlugin: Plugin.Object<Config> = {
           ctx.store.startRun(turns, through, snapshot?.revision);
           log(ctx, 'turn_started', turn.id, 'scheduler', { ...messageLog(message), waitMs: elapsed(queuedAt), contextThrough: through });
           replied = await withUsage(ctx.get('usage'), 'chat', { turn: turn.id, scope: message.group ? 'group' : 'private' },
-            () => participate(ctx, config, turns, through, signal, identity));
+            () => participate(ctx, config, turns, through, signal, identity, evidence));
           for (const target of turns) ctx.store.state(target.id, 'completed');
           ctx.store.finishRun(turn.id, 'completed');
           log(ctx, 'turn_completed', turn.id, 'complete', { ...messageLog(message), durationMs: elapsed(queuedAt), state: 'completed' });

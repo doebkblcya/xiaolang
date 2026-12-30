@@ -278,3 +278,26 @@ test('a direct question can find a shared event by title without leaking unrelat
   assert.match(view!.recall[0]!.text, /熬到早上/);
   assert.doesNotMatch(view!.recall[0]!.text, /别的事/);
 });
+
+test('person cues use unique names, explicit aliases or mentions and never import third-party preferences', async t => {
+  const { intake, invoke, memory, store } = await fixture(t);
+  intake.receive(event('小莓', 1));
+  await invoke(1, 'wiki_write', { ...edit, content: edit.content + '\n## 交流偏好\n秘密偏好' });
+  const ask = async (text: string, id: number, mention = false) => {
+    const incoming = event(text, id, 100, 202);
+    if (mention) incoming.segments.push({ type: 'mention', userId: '200' });
+    intake.receive(incoming);
+    return (await memory.prepare({ message: store.record(id)!.message, id: String(id), reason: 'proactive' }, new AbortController().signal))!.recall;
+  };
+  const cue = (await ask('你觉得小莓是哪格', 2))[0]!.text;
+  assert.match(cue, /小明.*wiki_read.*爱互相吐槽/);
+  assert.doesNotMatch(cue, /秘密偏好|不应自动注入/);
+  assert.deepEqual(await ask('小明来了', 3), []);
+  intake.receive(event('同名', 4, 100, 201));
+  intake.receive(event('确认', 5));
+  await invoke(5, 'wiki_write', { ...edit, key: '201', sources: [4] });
+  const second = memory.wiki.all().find(p => p.key === '201');
+  assert.ok(second);
+  assert.deepEqual(await ask('小明是谁', 6), []);
+  assert.match((await ask('你怎么看', 7, true))[0]!.text, /爱互相吐槽/);
+});

@@ -222,3 +222,54 @@ test('direct requests can finish after a confirmed reply without sending filler'
   assert.equal(adapter.sent.length, 1);
   assert.equal(app.ctx.historyReader.recent(1).items[0]?.state, 'completed');
 });
+
+test('follow-up retrieves original hits, excluding the question and suppressed messages', async t => {
+  const cfg = settings(), adapter = new FakeAdapter();
+  cfg.trigger!.proactive!.enabled = false;
+  let step = 0;
+  const model = new FakeModel(async () => ++step === 1
+    ? { role: 'assistant', content: null, tool_calls: [action('search', 'read_chat_history', { query: '建国' })] }
+    : { role: 'assistant', content: '查过了' });
+  const app = await createApp(cfg, { model, adapter }); t.after(() => app.stop());
+  const send = async (text: string, id: number, group = 100) => {
+    adapter.receive!(event(text, id, group));
+    await app.ctx.chat.idle();
+  };
+  await send('灭建国出自转发', 1);
+  await send('莱建国出自卡片', 2);
+  await send('小狼，狼建国是谁', 3);
+  await send('小狼，这俩是谁', 4, 101);
+  assert.doesNotMatch(model.requests.at(-1)!.at(-1)!.content!, /上次检索/);
+  (app.ctx.store as SqliteStore).database.prepare('INSERT INTO memory_suppressed VALUES(?)').run(2);
+  await send('小狼，这俩是谁', 5);
+  const input = model.requests.at(-1)!.at(-1)!.content!;
+  assert.match(input, /上次检索命中.*seq 1.*灭建国/);
+  assert.doesNotMatch(input, /莱建国|狼建国是谁/);
+  await send('小狼，谁说的', 6);
+  assert.match(model.requests.at(-1)!.at(-1)!.content!, /上次检索命中.*灭建国/);
+  await send('小狼，今天天气如何', 7);
+  assert.doesNotMatch(model.requests.at(-1)!.at(-1)!.content!, /上次检索命中/);
+  const quoted = event('展开说说', 8);
+  quoted.segments.unshift({ type: 'reply', messageId: '1001' });
+  adapter.receive!(quoted);
+  await app.ctx.chat.idle();
+  assert.match(model.requests.at(-1)!.at(-1)!.content!, /上次检索命中.*灭建国/);
+});
+
+test('empty or self-only birthday searches stop even in a parallel batch and leave reply available', async t => {
+  const cfg = settings(), adapter = new FakeAdapter();
+  const available: string[][] = [];
+  const model = new FakeModel(async (_, tools) => {
+    available.push(tools.map(t => t.function.name));
+    return available.length === 1 ? { role: 'assistant', content: null,
+      tool_calls: ['生日','生日快乐','祝福'].map(query => action(query, 'read_chat_history', { query })) }
+      : { role: 'assistant', content: '没有查到' };
+  });
+  const app = await createApp(cfg, { model, adapter }); t.after(() => app.stop());
+  adapter.receive!(event('小狼，生日是哪天'));
+  await app.ctx.chat.idle();
+  assert.ok(available[0]!.includes('read_chat_history'));
+  assert.ok(available[1]!.includes('reply') && !available[1]!.some(name => ['read_chat_history','wiki_read','wiki_search'].includes(name)));
+  assert.match(JSON.stringify(model.requests[1]), /retrieval_limit/);
+  assert.equal(adapter.sent[0]?.text, '没有查到');
+});

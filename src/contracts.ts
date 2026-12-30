@@ -93,7 +93,7 @@ export type TurnState = 'queued' | 'running' | 'sending' | 'completed' | 'failed
 export interface Observation { id: string; inputs: number[] }
 /** Stored by old versions. Only used when displaying historical turns. */
 export interface ReplyPlan { id: string; through: number; replies: { seq: number; reason: string }[] }
-export interface Turn { id: string; message: Message; reason: string; observation?: Observation; through?: number }
+export interface Turn { id: string; message: Message; reason: string; observation?: Observation; through?: number; previousPages?: string[] }
 export interface SendRecord { part: number; text: string; state: 'pending' | 'sending' | 'sent' | 'failed' | 'unknown'; platformId?: string }
 export interface HistoryFilter { direction?: 'in' | 'out'; fromTime?: number; toTime?: number }
 export interface Store {
