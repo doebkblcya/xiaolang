@@ -183,11 +183,13 @@
         <label class="field">触发词<textarea name="words" rows="5" placeholder="每行一个，例如：小狼"></textarea></label>
         <h3>主动插话</h3>
         <label class="switch-line"><span><strong>允许主动参与群聊</strong></span><input name="proactiveEnabled" type="checkbox"></label>
+        <label class="switch-line"><span><strong>按聊天节奏合并消息</strong></span><input name="proactiveAdaptive" type="checkbox"></label>
+        <p class="muted">开启后，普通消息通常等 4～8 秒，活跃期等 1.5～2.5 秒。每批最多等 12 秒，活跃期最多等 4 秒，同时受下方时间和条数上限约束。关闭后恢复固定窗口。</p>
         <label class="field">不主动插话的群（黑名单）<textarea name="proactiveGroups" rows="3" placeholder="每行一个 QQ 官方群 OpenID；留空则所有可接收消息的群都允许主动插话"></textarea></label>
         <div class="form-grid">
 
           <label class="field">活跃持续时间（秒）<input name="activeSeconds" type="number" min="10" max="1800" required></label>
-          <label class="field">旁观收集时间（秒）<input name="idleSeconds" type="number" min="1" max="60" required></label>
+          <label class="field">旁听等待上限（秒）<input name="idleSeconds" type="number" min="1" max="60" required></label>
           <label class="field">每批观察消息数<input name="idleMessages" type="number" min="1" max="50" required></label>
 
           <label class="field">每分钟参与上限<input name="maxRepliesPerMinute" type="number" min="1" max="30" required></label>

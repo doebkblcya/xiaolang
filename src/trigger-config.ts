@@ -3,6 +3,7 @@ import type { ThinkingLevel } from './contracts.js';
 export interface ProactiveSettings {
   enabled: boolean;
   excludedGroupIds: string[];
+  adaptive?: boolean;
   activeSeconds: number;
   idleSeconds: number;
   idleMessages: number;
@@ -11,13 +12,14 @@ export interface ProactiveSettings {
   thinking?: ThinkingLevel;
 }
 export const proactiveDefaults: ProactiveSettings = {
-  enabled: false, excludedGroupIds: [], activeSeconds: 60, idleSeconds: 60,
+  enabled: false, excludedGroupIds: [], adaptive: true, activeSeconds: 60, idleSeconds: 60,
   idleMessages: 20, historyMessages: 30, maxRepliesPerMinute: 6, thinking: 'off',
 };
-const optional = new Set(['thinking', 'historyMessages']);
+const optional = new Set(['thinking', 'historyMessages', 'adaptive']);
 export const proactiveSchema = {
   type: 'object', additionalProperties: false, required: Object.keys(proactiveDefaults).filter(key => !optional.has(key)), properties: {
     enabled: { type: 'boolean' },
+    adaptive: { type: 'boolean' },
     excludedGroupIds: { type: 'array', maxItems: 1000, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 512 } },
     activeSeconds: { type: 'integer', minimum: 10, maximum: 1800 },
     idleSeconds: { type: 'integer', minimum: 1, maximum: 60 },

@@ -23,7 +23,7 @@ export const triggerPlugin: Plugin.Object<Config> = {
         reason: !message.group ? '私聊自动回复已关闭' : [settings.groupMention ? '未命中 @小狼' : '@回复已关闭', settings.groupReply ? '未引用回复小狼' : '引用回复已关闭', settings.groupKeywords ? '未命中触发词' : '触发词回复已关闭'].join('；') });
       return undefined;
     }, observe: (message, dispatch) => proactive.observe(message, dispatch),
-    queued: (message, reason) => proactive.queued(message, reason), settled: message => proactive.settled(message),
+    queued: (message, reason) => proactive.queued(message, reason), settled: (message, replied) => proactive.settled(message, replied),
     beforeReply: (message, signal) => proactive.beforeReply(message, signal), delivered: message => proactive.delivered(message), idle: () => proactive.idle(), clear: () => proactive.clear() });
   },
 };

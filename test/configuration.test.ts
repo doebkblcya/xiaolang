@@ -129,9 +129,10 @@ test('panel persists image inspection and proactive thinking independently while
   const saved = await store.save('model', { revision: view.revision, value: { ...cfg.model, imageInspectThinking: 'low' } });
   const trigger = saved.trigger as Record<string, unknown>;
   delete trigger.supported;
-  await store.save('trigger', { revision: saved.revision, value: { ...trigger, proactive: { ...trigger.proactive as Record<string, unknown>, thinking: 'max' } } });
+  await store.save('trigger', { revision: saved.revision, value: { ...trigger, proactive: { ...trigger.proactive as Record<string, unknown>, adaptive: false, thinking: 'max' } } });
   const boot = await ConfigurationStore.load(path, () => {}, () => true, {});
   assert.equal(boot.config.model.imageInspectThinking, 'low');
   assert.equal(boot.config.model.thinking, cfg.model.thinking);
   assert.equal(boot.config.trigger?.proactive?.thinking, 'max');
+  assert.equal(boot.config.trigger?.proactive?.adaptive, false);
 });

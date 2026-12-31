@@ -11,6 +11,7 @@ interface Group {
   busy: number;
   sent: number[];
   timer?: NodeJS.Timeout;
+  due?: number;
   dispatch?: Dispatch;
 }
 
@@ -53,32 +54,59 @@ export class ProactiveTrigger {
     if (reason !== 'proactive') group.activeUntil = Date.now() + this.settings.activeSeconds * 1000;
     this.notify();
   }
-  settled(message: Message) {
+  settled(message: Message, replied = false) {
     const group = this.groups.get(message.session);
     if (!group) return;
     group.busy = Math.max(0, group.busy - 1);
+    if (replied && this.settings.adaptive !== false) group.activeUntil = Date.now() + this.settings.activeSeconds * 1000;
     this.schedule(group);
     this.notify();
   }
+  private window(group: Group) {
+    const pending = group.pending, first = pending[0]!, last = pending.at(-1)!;
+    const adaptive = this.settings.adaptive !== false;
+    const active = (adaptive ? first.arrived : Date.now()) < group.activeUntil;
+    const limit = first.arrived + this.settings.idleSeconds * 1000;
+    if (pending.length >= this.settings.idleMessages) return { due: first.arrived, reason: 'count' };
+    if (!adaptive) {
+      return { due: active ? first.arrived : limit, reason: active ? 'active' : 'fixed' };
+    }
+
+    // Resolve the batch by its quiet period, bounded by its original arrival.
+    // Images allow another beat for captions. A third rapid message signals a burst.
+    const image = last.message.segments.some(segment => segment.type === 'image');
+    const burst = pending.length >= 3 && last.arrived - pending.at(-3)!.arrived <= 4000;
+    const quiet = active ? (image ? 2500 : 1500) : (burst && !image ? 4000 : 8000);
+    const deadline = Math.min(limit, first.arrived + (active ? 4000 : 12000));
+    if (last.arrived + quiet >= deadline) return { due: deadline, reason: 'deadline' };
+    return { due: last.arrived + quiet, reason: active ? 'active' : image ? 'image' : burst ? 'burst' : 'quiet' };
+  }
   private schedule(group: Group) {
     if (group.busy || !group.pending.length) return;
-    const delay = group.activeUntil > Date.now() || group.pending.length >= this.settings.idleMessages
-      ? 0 : Math.max(0, group.pending[0]!.arrived + this.settings.idleSeconds * 1000 - Date.now());
-    if (group.timer && (delay || group.pending.length > this.settings.idleMessages)) return;
+    const now = Date.now();
+    const { due, reason } = this.window(group);
+    // A timer already due may be waiting for the event loop. Never push it back.
+    if (group.timer && group.due !== undefined && (group.due === due || group.due <= now)) return;
     clearTimeout(group.timer);
+    group.due = due;
     group.timer = setTimeout(() => {
       group.timer = undefined;
       const batch = group.pending.splice(0, this.settings.idleMessages);
       const last = batch.at(-1)!.message;
       try {
-        group.dispatch!(last, 'proactive', { id: randomUUID(), inputs: batch.map(({ message }) => message.seq) });
+        const id = randomUUID(), fired = Date.now();
+        this.report({ ...messageLog(last), code: 'proactive_batch', label: '旁听合批完成', stage: 'trigger', batchId: id, reason,
+          waitMs: fired - batch[0]!.arrived, fields: [
+            { label: 'messages', value: batch.length }, { label: 'lastWaitMs', value: fired - batch.at(-1)!.arrived },
+          ] });
+        group.dispatch!(last, 'proactive', { id, inputs: batch.map(({ message }) => message.seq) });
       } catch (error) {
         this.report({ ...messageLog(last), code: 'observation_failed', stage: 'trigger', errorCode: code(error), level: 'error' });
       } finally {
         this.schedule(group);
         this.notify();
       }
-    }, delay);
+    }, Math.max(0, due - now));
   }
   beforeReply(message: Message, signal: AbortSignal) {
     check(signal);
@@ -87,7 +115,13 @@ export class ProactiveTrigger {
     group.sent = group.sent.filter(time => time > Date.now() - 60000);
     if (group.sent.length >= this.settings.maxRepliesPerMinute) throw new Failure('proactive_limited');
   }
-  delivered(message: Message) { this.groups.get(message.session)?.sent.push(Date.now()); }
+  delivered(message: Message) {
+    const group = this.groups.get(message.session);
+    if (!group) return;
+    const now = Date.now();
+    group.sent.push(now);
+    if (this.settings.adaptive !== false) group.activeUntil = now + this.settings.activeSeconds * 1000;
+  }
   async idle() {
     while ([...this.groups.values()].some(group => group.timer)) await new Promise<void>(resolve => this.waiters.add(resolve));
   }

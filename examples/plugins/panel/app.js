@@ -386,6 +386,7 @@ function fillSettings(data, sections = ['model', 'qq', 'trigger']) {
       formValue(form, 'words', (values.words ?? []).join('\n'));
       form.elements.namedItem('proactiveEnabled').checked = values.proactive.enabled;
 
+      form.elements.namedItem('proactiveAdaptive').checked = values.proactive.adaptive !== false;
       formValue(form, 'proactiveGroups', values.proactive.excludedGroupIds.join('\n'));
       for (const name of ['activeSeconds', 'idleSeconds', 'idleMessages', 'maxRepliesPerMinute']) formValue(form, name, values.proactive[name]);
       for (const control of form.elements) control.disabled = values.supported === false;
@@ -432,7 +433,7 @@ for (const section of ['model', 'qq', 'trigger']) {
       connectTimeoutMs: Number(control('connectTimeoutSeconds')) * 1000, groupIds: lines(control('groupIds')) };
     else value = { privateReply: form.elements.namedItem('privateReply').checked, groupMention: form.elements.namedItem('groupMention').checked, groupReply: form.elements.namedItem('groupReply').checked,
       groupKeywords: form.elements.namedItem('groupKeywords').checked, words: [...new Set(lines(control('words')))],
-      proactive: { enabled: form.elements.namedItem('proactiveEnabled').checked, excludedGroupIds: [...new Set(lines(control('proactiveGroups')))],
+      proactive: { enabled: form.elements.namedItem('proactiveEnabled').checked, adaptive: form.elements.namedItem('proactiveAdaptive').checked, excludedGroupIds: [...new Set(lines(control('proactiveGroups')))],
         ...Object.fromEntries(['activeSeconds', 'idleSeconds', 'idleMessages', 'maxRepliesPerMinute'].map(name => [name, Number(control(name))])) } };
     const button = form.querySelector('button[type="submit"]'); button.disabled = true;
     try {
