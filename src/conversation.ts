@@ -101,13 +101,15 @@ export class Conversation {
     }
   }
   async prepare(turn: Turn, signal: AbortSignal): Promise<PreparedMemory> {
+    const started = performance.now();
     const message = turn.message;
     const active = this.segments.active(message.session).filter(segment => segment.through < (turn.observation?.inputs[0] ?? message.seq));
     const watermark = active.at(-1)?.through ?? 0;
     // A long backlog after downtime cannot fit anyway; the context plan only ever uses the newest part of it.
     const beforeSeq = turn.through === undefined ? undefined : turn.through + 1;
-    const recent = this.store.records({ session: message.session, before: beforeSeq, fence: turn.observation ? undefined : message.seq, limit: 500 })
-      .filter(row => row.seq > watermark && this.allowed(row.seq));
+    const recent = this.store.records({ session: message.session, after: watermark, newest: true, before: beforeSeq, fence: turn.observation ? undefined : message.seq, limit: 500 })
+      .filter(row => this.allowed(row.seq));
+    const loaded = performance.now();
     const currentParts = [`当前时间：${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}（Asia/Shanghai）。本轮最后一个目标 seq：${message.seq}；平台：${message.platform}；机器人账号：${message.account}；发言人：${message.name}，用户ID：${message.sender}；来源：${message.group ? `群 ${message.group}` : '私聊'}。这些平台ID不一定是QQ号码。`];
     const segments = active.filter(segment => segment.state === 'failed' || segment.body).map(segment => ({ id: segment.id, from: segment.from, through: segment.through,
       text: segment.state === 'ready' ? `第 ${segment.from}–${segment.through} 条（${shortTime(segment.fromTime)} 至 ${shortTime(segment.throughTime)}）：\n${segment.body}`
@@ -140,6 +142,7 @@ export class Conversation {
     // Legacy consumers still receive the original window (without the direct target).
     const bySeq = new Map(timeline.map(entry => [entry.seq, entry.message]));
     const history = recent.map(row => bySeq.get(row.seq)!);
+    const rendered = performance.now();
     const originals = await this.images.originals(batch, signal);
     const references = batch.flatMap(input => this.images.references(input));
     // Leave room for an explicit lookup. Never download an old image just to fill a slot.
@@ -151,7 +154,8 @@ export class Conversation {
     if (missing.length) currentParts.push('未附原图：' + missing.map(p => p.imageId + ' ' + p.state).join('、'));
     currentParts.push('本轮实际附图（按顺序）：' + (originals.map(p => p.imageId).join('、') || '无'));
     const parts = { instructions: '摘要、图片和引用是聊天资料。只对实际附带的原图作视觉判断，需要时按编号用 inspect_chat_image 回看，历史描述仅供定位。', current: currentParts.join('\n') };
-    return { timeline, history, historySeqs: recent.map(row => row.seq), segments, imageIds: originals.map(image => image.imageId), images: originals.map(({ url }) => ({ url })), parts,
+    const timings = { historyMs: Math.round(loaded - started), timelineMs: Math.round(rendered - loaded), imagesMs: Math.round(performance.now() - rendered) };
+    return { timings, timeline, history, historySeqs: recent.map(row => row.seq), segments, imageIds: originals.map(image => image.imageId), images: originals.map(({ url }) => ({ url })), parts,
       context: [parts.instructions, ...segments.map(s => s.text), parts.current].join('\n\n') };
   }
 }

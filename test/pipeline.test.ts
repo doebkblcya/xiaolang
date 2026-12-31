@@ -171,3 +171,22 @@ test('unknown side-effect result ends the turn before the model can request a re
   assert.equal(store.inspectTools(turnId)[0]?.state, 'unknown');
   assert.equal(store.inspectTurn(turnId)?.state, 'unknown');
 });
+
+test('warm context reports numeric stages and cache hits, newest query retains its lower bound and fence', async t => {
+  const logs: Log[] = [];
+  const app = await createApp(config(), { model: new FakeModel(), adapter: new FakeAdapter(), report: log => logs.push(log) });
+  t.after(() => app.stop());
+  for (let id = 1; id <= 3; id++) {
+    app.ctx.intake.receive(event('小狼，看看' + id, id));
+    await app.ctx.chat.idle();
+  }
+  const rows = app.ctx.store.records({ after: 1, newest: true, fence: 5, limit: 2 });
+  assert.deepEqual(rows.map(r => r.seq), [3, 4]);
+  assert.deepEqual(app.ctx.store.records({ after: 3, newest: true, fence: 5, limit: 2 }).map(r => r.seq), [4]);
+  const fields = logs.filter(l => l.code === 'model_started').at(-1)!.fields!;
+  const values = Object.fromEntries(fields.map(f => [f.label, f.value]));
+  for (const k of ['setupMs','memoryMs','historyMs','timelineMs','imagesMs','planMs','tokenMs','verifyMs','measured','hits']) {
+    assert.ok(Number.isFinite(values[k]), k);
+  }
+  assert.ok(Number(values.hits) > 0 && Number(values.hits) < Number(values.measured));
+});

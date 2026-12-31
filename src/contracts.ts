@@ -100,7 +100,7 @@ export interface Store {
   sourceAllowed(seq: number): boolean;
   pushDelivered?(source: number, execution: string, text: string, receipt: string, time: number, reference?: string): void;
   saveReceipt?(turn: string, part: number, receipt: SendReceipt): void;
-  records(query: { after?: number; before?: number; fence?: number; session?: string; limit: number; incoming?: boolean }): ChatRecord[];
+  records(query: { after?: number; newest?: boolean; before?: number; fence?: number; session?: string; limit: number; incoming?: boolean }): ChatRecord[];
   record(seq: number): ChatRecord | undefined;
   admit(message: Message): Message | undefined;
   history(message: Message, limit: number): ModelMessage[];
@@ -149,6 +149,7 @@ export interface Persona {
   save(input: unknown): ReturnType<Persona['documents']>;
 }
 export interface PreparedMemory {
+  timings?: { historyMs: number; timelineMs: number; imagesMs: number };
   /** Raw messages after the summary watermark, oldest first; `historySeqs` holds each message's seq. */
   history: ModelMessage[]; historySeqs?: number[];
   /** Current and historical records in session order. Absent on older providers. */

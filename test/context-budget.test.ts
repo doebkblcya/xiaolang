@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { textTokens, contextSize, inputBudget } from '../src/context-budget.js';
+import { textTokens, contextSize, inputBudget, TokenCache } from '../src/context-budget.js';
 import { assemble } from '../src/chat.js';
 import { config, event } from './fixtures.js';
 import { normalize } from '../src/messages.js';
@@ -87,4 +87,23 @@ test('timeline pins sparse targets under pressure without pinning unrelated repl
   assert.throws(() => assemble(current, { ...context, targets: [5] }, 500, 0), /invalid_context_plan/);
   assert.throws(() => assemble(current, context, 120, 0), /input_too_long/);
   assert.throws(() => assemble(current, { ...context, targets: [8] }, 500, 0), /invalid_context_plan/);
+});
+
+test('token LRU keys serialized content, counts images separately and preserves character mode', () => {
+  const limits = config().limits, cache = new TokenCache(2);
+  let hits = 0;
+  const measure = (value: unknown) => contextSize(value, limits, cache, () => hits++);
+  const row = { content: '测试🐺', images: [{ url: 'a' }] };
+  assert.equal(measure(row), contextSize(row, limits));
+  row.images.push({ url: 'b' });
+  assert.equal(measure(row), contextSize(row, limits));
+  assert.equal(hits, 1);
+  row.content = '改过的消息';
+  assert.equal(measure(row), contextSize(row, limits));
+  measure('第三项');
+  row.content = '测试🐺';
+  assert.equal(measure(row), contextSize(row, limits));
+  assert.equal(hits, 1);
+  const chars = { ...limits, contextTokens: undefined };
+  assert.equal(contextSize(row, chars, cache), contextSize(row, chars));
 });

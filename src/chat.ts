@@ -8,7 +8,7 @@ import type { Message, ModelMessage, ModelOptions, Observation, ToolSchema, Turn
 import { elapsed, log, messageLog, object, VisualToolResult } from './contracts.js';
 import { code, Failure } from './errors.js';
 import { render } from './messages.js';
-import { contextSize, inputBudget } from './context-budget.js';
+import { contextSize, inputBudget, TokenCache } from './context-budget.js';
 import { planContext } from './context-plan.js';
 import type { ContextPlan } from './context-plan.js';
 import { segmentPolicy } from './memory-segments.js';
@@ -117,7 +117,8 @@ const actions: ToolSchema[] = [
 ];
 const terminal = new Set(actions.map(tool => tool.function.name));
 
-async function participate(ctx: Context, config: Config, turns: Turn[], through: number, signal: AbortSignal, identity: string, evidence: RecentEvidence) {
+async function participate(ctx: Context, config: Config, turns: Turn[], through: number, signal: AbortSignal, identity: string, evidence: RecentEvidence, cache: TokenCache) {
+  const preparing = performance.now();
   const turn = turns.at(-1)!, id = turns[0]!.id, observing = turn.reason === 'proactive';
   const reads = new Set(ctx.tools.list().filter(tool => tool.effect === 'read' && tool.access === 'everyone').map(tool => tool.name));
   const plugins = ctx.tools.schemas(turn.message).filter(tool => !terminal.has(tool.function.name) && (!observing || reads.has(tool.function.name)));
@@ -127,8 +128,17 @@ async function participate(ctx: Context, config: Config, turns: Turn[], through:
   const retrieval = new Retrieval(turns[0]!.message.seq);
   const follow = evidence.follow(turn.message, ctx.store, seq => ctx.store.sourceAllowed(seq) && memoryService?.sourceAllowed?.(seq) !== false);
   const snapshot = { ...turn, id, through, previousPages: follow?.pages };
+  const loading = performance.now();
   const memory = await memoryService?.prepare(snapshot, signal) ?? await ctx.get('conversation')?.prepare(snapshot, signal);
-  const measure = (value: unknown) => contextSize(value, config.limits);
+  const planning = performance.now();
+  let hits = 0, measured = 0, tokenMs = 0;
+  const measure = (value: unknown) => {
+    const start = performance.now();
+    measured++;
+    const size = contextSize(value, config.limits, cache, () => hits++);
+    tokenMs += performance.now() - start;
+    return size;
+  };
   const budget = inputBudget(config);
   const instructions = [identity,
     memory?.parts?.instructions ?? memory?.context,
@@ -156,6 +166,10 @@ async function participate(ctx: Context, config: Config, turns: Turn[], through:
     minimumHistory: segmentPolicy.minimumHistory, recallTokens: config.memory?.recallTokens ?? memoryDefaults.recallTokens,
   }, budget, measure(tools), measure, memory?.images);
   memoryService?.planned?.(id, plan);
+  const preparation = {
+    setupMs: Math.round(loading - preparing), memoryMs: Math.round(planning - loading),
+    ...memory?.timings, planMs: elapsed(planning), tokenMs: Math.round(tokenMs), measured, hits,
+  };
   const current = messages.at(-1)!;
   const attached = new Set(memory?.imageIds);
   let inspecting = false;
@@ -164,9 +178,12 @@ async function participate(ctx: Context, config: Config, turns: Turn[], through:
   await runAgent({ messages, tools, terminal, signal, steps: config.limits.steps,
     async complete(input, available, step, force) {
       if (retrieval.stopped) available = available.filter(t => !lookups.has(t.function.name));
-      if (measure(input) + measure(available) > budget) throw new Failure('context_budget');
+      // Always verify the exact final request, including changed tool lists and images.
+      const checking = performance.now();
+      if (contextSize(input, config.limits) + contextSize(available, config.limits, cache) > budget) throw new Failure('context_budget');
       const started = performance.now(), details = { model: config.model.name, step, imageCount: current.images?.length ?? 0 };
-      log(ctx, 'model_started', id, 'model', details);
+      const metrics = { ...(step === 1 ? preparation : {}), verifyMs: elapsed(checking) };
+      log(ctx, 'model_started', id, 'model', { ...details, fields: Object.entries(metrics).map(([label, value]) => ({ label, value })) });
       const effort = inspecting ? config.model.imageInspectThinking : undefined;
       // Plain text is never sent. After one such response, or on the last step, force an action.
       const options: ModelOptions | undefined = force ? { thinking: false, toolChoice: 'required' }
@@ -256,6 +273,7 @@ export const chatPlugin: Plugin.Object<Config> = {
   name: 'xiaolang-chat', inject: ['store', 'scheduler', 'trigger', 'model', 'tools', 'output'],
   apply(ctx, config) {
     const evidence = new RecentEvidence();
+    const cache = new TokenCache();
     const controller = new AbortController(), jobs = new Set<Promise<void>>();
     const stop = async () => {
       remove();
@@ -299,7 +317,7 @@ export const chatPlugin: Plugin.Object<Config> = {
           ctx.store.startRun(turns, through, snapshot?.revision);
           log(ctx, 'turn_started', turn.id, 'scheduler', { ...messageLog(message), waitMs: elapsed(queuedAt), contextThrough: through });
           replied = await withUsage(ctx.get('usage'), 'chat', { turn: turn.id, scope: message.group ? 'group' : 'private' },
-            () => participate(ctx, config, turns, through, signal, identity, evidence));
+            () => participate(ctx, config, turns, through, signal, identity, evidence, cache));
           for (const target of turns) ctx.store.state(target.id, 'completed');
           ctx.store.finishRun(turn.id, 'completed');
           log(ctx, 'turn_completed', turn.id, 'complete', { ...messageLog(message), durationMs: elapsed(queuedAt), state: 'completed' });

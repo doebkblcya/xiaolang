@@ -101,13 +101,14 @@ export class SqliteStore implements Store {
     });
     return { ...message, segments: resolve(message.segments) };
   }
-  records(query: { after?: number; before?: number; fence?: number; session?: string; limit: number; incoming?: boolean }) {
+  records(query: { after?: number; newest?: boolean; before?: number; fence?: number; session?: string; limit: number; incoming?: boolean }) {
+    const ascending = query.after !== undefined && !query.newest;
     const rows = this.db.prepare(`SELECT seq,key,direction,session,payload,source_seq FROM messages WHERE seq>? AND seq<?
       AND (? IS NULL OR (direction='in' AND seq<?) OR (direction='out' AND source_seq<?))
-      AND (? IS NULL OR session=?) AND (?=0 OR direction='in') ORDER BY seq ${query.after !== undefined ? 'ASC' : 'DESC'} LIMIT ?`)
+      AND (? IS NULL OR session=?) AND (?=0 OR direction='in') ORDER BY seq ${ascending ? 'ASC' : 'DESC'} LIMIT ?`)
       .all(query.after ?? 0, query.before ?? Number.MAX_SAFE_INTEGER, query.fence ?? null, query.fence ?? null, query.fence ?? null,
         query.session ?? null, query.session ?? null, query.incoming ? 1 : 0, Math.min(500, Math.max(1, query.limit)));
-    return (query.after !== undefined ? rows : rows.reverse()).flatMap(row => {
+    return (ascending ? rows : rows.reverse()).flatMap(row => {
       const source = row.direction === 'in' ? row : this.db.prepare('SELECT seq,payload FROM messages WHERE seq=?').get(Number(row.source_seq));
       if (!source) return [];
       const message = this.resolveReferences({ ...JSON.parse(String(source.payload)), seq: Number(source.seq) });
